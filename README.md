@@ -38,8 +38,10 @@ The app suggests one for your computer. After the download, transcription works 
 
 ## What to expect
 
-- Speech models make mistakes, more so with Hindi, names and noisy audio. A word with no mark
-  can still be wrong, so read the captions before publishing.
+- Speech models make mistakes, more so with Hindi, names and noisy audio. The marks
+  catch only some of them, and few of the Hindi ones, so read the captions before publishing.
+- In our tests with read-aloud sentences, about 1 in 16 English words and 1 in 3 Hindi words
+  differed from the correct text. About half of the Hindi ones were close misspellings.
 - **Roman letters** changes only how words are written. Words from the built-in list are used
   first; others are spelled by sound and get a dotted underline. Choose **Original** to see
   exactly what was recognised.

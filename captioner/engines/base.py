@@ -32,6 +32,10 @@ class Engine(ABC):
     def language_scores(self, audio) -> dict[str, float]:
         """Language code -> probability for one short piece of audio."""
 
+    def quick_language_scores(self, audio) -> dict[str, float]:
+        """Same, but may trade accuracy for speed. Called for every phrase."""
+        return self.language_scores(audio)
+
     @abstractmethod
     def transcribe(self, audio, language: str, prompt: str | None,
                    vocabulary: str | None) -> list[RawSegment]:

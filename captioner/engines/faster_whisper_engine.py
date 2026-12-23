@@ -23,6 +23,7 @@ class FasterWhisperEngine(Engine):
 
     def __init__(self, model_id: str):
         self.notices = []
+        self.spotter = self._load(str(models.path(models.SPOTTER["id"])), "cpu", "int8")
         path = str(models.path(model_id))
         if models.gpu_available():
             try:
@@ -44,6 +45,9 @@ class FasterWhisperEngine(Engine):
 
     def language_scores(self, audio):
         return dict(self.model.detect_language(audio)[2])
+
+    def quick_language_scores(self, audio):
+        return dict(self.spotter.detect_language(audio)[2])
 
     def transcribe(self, audio, language, prompt, vocabulary):
         segments, _ = self.model.transcribe(

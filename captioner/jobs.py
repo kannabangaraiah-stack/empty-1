@@ -158,7 +158,7 @@ class Jobs:
 
         segments, warnings = transcribe.run(
             self._engine, audio, job["settings"]["language"], job["settings"]["vocabulary"],
-            lambda fraction, _: job.update(progress=fraction), cancelled)
+            lambda fraction: job.update(progress=fraction), cancelled)
         if cancelled.is_set():
             return
         if not segments:

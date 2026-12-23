@@ -138,6 +138,13 @@ def test_language_choice():
     assert pick("en", {"hi": .9, "en": .1}) == ("en", "hindi_in_english")
 
 
+def test_phrases_in_different_languages_are_never_joined():
+    s = 16000
+    pieces = transcribe.make_pieces([(0, 2*s, "hi"), (2*s, 4*s, "hi"), (4*s, 6*s, "en"),
+                                     (6*s, 30*s, "en"), (30*s, 40*s, "en")], 28)
+    assert pieces == [[0, 4*s, "hi"], [4*s, 30*s, "en"], [30*s, 40*s, "en"]]
+
+
 def test_missing_word_times_are_not_invented():
     out = transcribe.build_segment(RawSegment("a b", 1, 2), 10, "en", 60)
     assert (out["start"], out["end"]) == (11, 12)

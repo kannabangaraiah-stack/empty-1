@@ -12,9 +12,13 @@ from pydantic import BaseModel, Field
 
 from . import captions, models, script
 from .jobs import Jobs
-from .transcribe import LOW_CONFIDENCE
 
 STATIC = Path(__file__).parent / "static"
+# Below this the word is marked for checking. The model is overconfident in Hindi. Measured
+# on test speech, these mark 4-8% of words, and catch about half of English but a fifth of
+# Hindi errors.
+UNSURE_BELOW = {"en": 0.7}
+UNSURE_BELOW_OTHERS = 0.8
 LOCAL_NAMES = {"127.0.0.1", "localhost", "testserver"}
 
 
@@ -38,10 +42,11 @@ def build_captions(transcript, options):
     rules, mode, english = options
     segments = []
     for segment in transcript["segments"]:
+        limit = UNSURE_BELOW.get(segment["language"], UNSURE_BELOW_OTHERS)
         words = []
         for w in segment["words"]:
             text, change = script.display(w["text"], mode, english)
-            low = w["confidence"] is not None and w["confidence"] < LOW_CONFIDENCE
+            low = w["confidence"] is not None and w["confidence"] < limit
             words.append({**w, "display": text, "change": change, "unsure": low})
         segments.append({**segment, "words": words})
     return captions.group(segments, rules)

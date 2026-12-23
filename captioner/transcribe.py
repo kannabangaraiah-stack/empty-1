@@ -1,9 +1,9 @@
 """Turns audio into the raw transcript.
 
-Speech is split at pauses into short pieces and the language is decided again
-for every piece. A mixed piece is transcribed as Hindi, because the model tends
-to TRANSLATE Hindi words when told a piece is English, but keeps English words
-when told it is Hindi.
+The language is decided for every phrase (speech between two pauses), and only
+neighbouring phrases in the same language are transcribed together. This matters:
+told that a piece is English, the model TRANSLATES any Hindi in it. Told that it is
+Hindi, it keeps English words. So a phrase with any clear sign of Hindi counts as Hindi.
 """
 from .config import SAMPLE_RATE
 from .engines.base import RawWord
@@ -13,8 +13,9 @@ from .media import to_float
 MIXED_PROMPT = "आज हम stock market के बारे में बात करेंगे, और फिर अपना portfolio check करेंगे।"
 HINDI_FAMILY = ("hi", "ur")  # spoken Hindi and Urdu are often confused
 HINDI_SHARE = 0.15           # at or above this, treat the piece as containing Hindi
-LOW_CONFIDENCE = 0.5
 BLOCK = 600 * SAMPLE_RATE
+MAX_SECONDS = 28        # the model hears at most 30 seconds at once
+SPOTTING_SHARE = 0.05   # part of the progress bar for the language check
 
 
 def find_speech(audio):
@@ -34,15 +35,16 @@ def find_speech(audio):
         position = next_position
 
 
-def make_pieces(spans, max_seconds):
-    """Join neighbouring speech into pieces no longer than the limit."""
+def make_pieces(phrases, max_seconds):
+    """Join neighbouring (start, end, language) phrases that share a language."""
     limit = int(max_seconds * SAMPLE_RATE)
     pieces = []
-    for start, end in spans:
-        if pieces and end - pieces[-1][0] <= limit and start - pieces[-1][1] < 2 * SAMPLE_RATE:
+    for start, end, language in phrases:
+        if pieces and language == pieces[-1][2] and end - pieces[-1][0] <= limit \
+                and start - pieces[-1][1] < 2 * SAMPLE_RATE:
             pieces[-1][1] = max(end, pieces[-1][1])
-            continue
-        pieces.append([start, end])
+        else:
+            pieces.append([start, end, language])
     return pieces
 
 
@@ -132,20 +134,31 @@ WARNINGS = {
 
 
 def run(engine, audio, mode, vocabulary, on_progress, cancelled):
-    """Returns (segments, warnings). on_progress(fraction, segments_so_far)."""
-    max_seconds = 28 if mode in ("en", "hi") else 15
+    """Returns (segments, warnings). on_progress(fraction)."""
     duration = len(audio) / SAMPLE_RATE
+    phrases = []
+    for start, end in split_long(audio, find_speech(audio), MAX_SECONDS):
+        if cancelled.is_set():
+            return [], []
+        language = mode
+        if mode in ("auto", "mixed"):
+            scores = engine.quick_language_scores(to_float(audio[start:end]))
+            language = choose_language(mode, scores)[0]
+        phrases.append((start, end, language))
+        on_progress(SPOTTING_SHARE * end / len(audio))
+
     segments, codes = [], []
-    spans = split_long(audio, find_speech(audio), max_seconds)
-    for start, end in make_pieces(spans, max_seconds):
+    for start, end, language in make_pieces(phrases, MAX_SECONDS):
         if cancelled.is_set():
             break
         piece = to_float(audio[start:end])
-        language, warning = choose_language(mode, engine.language_scores(piece))
-        if warning and warning not in codes:
-            codes.append(warning)
+        # The main model is a better judge, so it can overrule "English".
+        if language != "hi":
+            language, warning = choose_language(mode, engine.language_scores(piece))
+            if warning and warning not in codes:
+                codes.append(warning)
         prompt = MIXED_PROMPT if language == "hi" and mode != "hi" else None
         for raw in engine.transcribe(piece, language, prompt, vocabulary):
             segments.append(build_segment(raw, start / SAMPLE_RATE, language, duration))
-        on_progress(end / len(audio), segments)
+        on_progress(SPOTTING_SHARE + (1 - SPOTTING_SHARE) * end / len(audio))
     return segments, [WARNINGS[c] for c in codes]

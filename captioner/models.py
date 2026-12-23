@@ -21,6 +21,8 @@ CATALOG = [
      "note": "For older computers. Expect many Hindi and Hinglish mistakes."},
 ]
 BY_ID = {m["id"]: m for m in CATALOG}
+# Small helper that decides the language of each phrase. Comes with every model.
+SPOTTER = {"id": "tiny", "size": 78_000_000}
 
 
 class DownloadError(Exception):
@@ -32,7 +34,7 @@ def path(model_id: str) -> Path:
 
 
 def is_downloaded(model_id: str) -> bool:
-    return (path(model_id) / ".complete").exists()
+    return all((path(m) / ".complete").exists() for m in (model_id, SPOTTER["id"]))
 
 
 def gpu_available() -> bool:
@@ -78,8 +80,14 @@ def _bytes_on_disk(folder: Path) -> int:
 
 
 def download(model_id: str, on_progress, cancelled: threading.Event) -> None:
+    for m in (SPOTTER, BY_ID[model_id]):
+        if not (path(m["id"]) / ".complete").exists() and not cancelled.is_set():
+            _download_one(m, on_progress, cancelled)
+
+
+def _download_one(model, on_progress, cancelled) -> None:
     """Runs in a separate process so that it can be cancelled at any moment."""
-    folder = path(model_id)
+    model_id, folder = model["id"], path(model["id"])
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / "download.log"
     with open(log, "w", encoding="utf-8") as out:
@@ -90,7 +98,7 @@ def download(model_id: str, on_progress, cancelled: threading.Event) -> None:
             while proc.poll() is None:
                 if cancelled.is_set():
                     return
-                on_progress(min(0.99, _bytes_on_disk(folder) / BY_ID[model_id]["size"]))
+                on_progress(min(0.99, _bytes_on_disk(folder) / model["size"]))
                 time.sleep(0.5)
         finally:
             if proc.poll() is None:
