@@ -1,0 +1,160 @@
+import subprocess
+import threading
+import time
+from urllib.parse import quote
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from captioner import jobs as jobs_module
+from captioner import models, transcribe
+from captioner.engines import Engine, RawSegment, RawWord
+from captioner.media import ffmpeg_path
+from captioner.server import create_app
+
+
+class FakeEngine(Engine):
+    name = "fake"
+    hold = None
+
+    def language_scores(self, audio):
+        return {"hi": .6, "en": .3}
+
+    def transcribe(self, audio, language, prompt, vocabulary):
+        if self.hold:
+            self.hold.wait(10)
+        return [RawSegment("आज stock", 0.1, 1.0, [RawWord(" आज", .1, .5, .9),
+                                                  RawWord(" stock", .5, 1.0, .3)])]
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(models, "is_downloaded", lambda m: m == "small")
+    monkeypatch.setattr(transcribe, "find_speech", lambda a: [(0, len(a))])
+    FakeEngine.hold = None
+    with TestClient(create_app(jobs_module.Jobs(lambda m: FakeEngine()))) as c:
+        yield c
+
+
+def make(path, *options, source="sine=frequency=300:duration=3"):
+    subprocess.run([ffmpeg_path(), "-v", "error", "-y", "-f", "lavfi", "-i", source,
+                    *options, str(path)], check=True)
+    return path.read_bytes()
+
+
+def send(client, data, name="a.wav"):
+    return client.post("/api/files", content=data, headers={"X-Filename": quote(name)}).json()
+
+
+def wait(client, job, *states):
+    for _ in range(200):
+        now = client.get(f"/api/files/{job['id']}").json()
+        if now["status"] in states:
+            return now
+        time.sleep(.05)
+    raise AssertionError(now)
+
+
+def begin(client, job, **more):
+    return client.post(f"/api/files/{job['id']}/transcribe",
+                       json={"model": "small", "language": "mixed", **more})
+
+
+@pytest.mark.parametrize("name", ["a.wav", "a.mp3", "a.m4a", "a.aac", "a.flac", "a.ogg", "a.opus",
+                                  "a.webm"])
+def test_audio_formats(client, tmp_path, name):
+    job = wait(client, send(client, make(tmp_path / name), name), "ready", "error")
+    assert job["status"] == "ready" and abs(job["duration"] - 3) < .2
+
+
+@pytest.mark.parametrize("name", ["v.mp4", "v.mov", "v.mkv"])
+def test_video_formats(client, tmp_path, name):
+    data = make(tmp_path / name, "-f", "lavfi", "-i", "testsrc=duration=3:size=160x120:rate=10",
+                "-shortest")
+    job = wait(client, send(client, data, name), "ready", "error")
+    assert job["status"] == "ready" and abs(job["duration"] - 3) < .3
+
+
+def test_bad_files(client, tmp_path):
+    silent = make(tmp_path / "s.mp4", source="testsrc=duration=1:size=160x120:rate=10")
+    good = make(tmp_path / "g.m4a")
+    for data, message in ((b"not audio" * 500, "could not be read"), (silent, "no audio track"),
+                          (good[:len(good) // 3], "could not be read")):
+        job = wait(client, send(client, data, "x.mp4"), "ready", "error")
+        assert job["status"] == "error" and message in job["error"]
+        assert begin(client, job).status_code == 409
+    assert client.post("/api/files", content=b"").status_code == 400
+
+
+def test_transcribe_and_export(client, tmp_path):
+    job = wait(client, send(client, make(tmp_path / "a.wav"), "मेरी file.wav"), "ready")
+    assert begin(client, job).status_code == 200
+    wait(client, job, "done")
+    url = f"/api/files/{job['id']}"
+    srt = client.get(url + "/srt")
+    assert srt.content.decode("utf-8") == "1\n00:00:00,100 --> 00:00:01,000\naaj stock\n\n"
+    assert ".srt" in srt.headers["content-disposition"]
+    assert "आज stock" in client.get(url + "/srt?mode=original").content.decode("utf-8")
+    word = client.get(url + "/captions").json()["captions"][0]["words"][1]
+    assert word["unsure"] and word["timing"] == "word"
+    assert client.get(url + "/audio", headers={"Range": "bytes=0-9"}).status_code == 206
+    client.delete(url)
+    assert client.get(url).status_code == 404
+
+
+def test_download_needs_permission(client, tmp_path):
+    job = wait(client, send(client, make(tmp_path / "a.wav")), "ready")
+    assert begin(client, job, model="large-v3").status_code == 409
+
+
+def test_cancel_and_rerun_keeps_old_result(client, tmp_path):
+    job = wait(client, send(client, make(tmp_path / "a.wav")), "ready")
+    begin(client, job)
+    wait(client, job, "done")
+    FakeEngine.hold = threading.Event()
+    begin(client, job)
+    wait(client, job, "transcribing")
+    assert begin(client, job).status_code == 409
+    client.post(f"/api/files/{job['id']}/cancel")
+    FakeEngine.hold.set()
+    wait(client, job, "done")
+    assert client.get(f"/api/files/{job['id']}/srt").status_code == 200
+
+
+def test_other_websites_are_refused(client):
+    assert client.get("/api/files", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.get("/api/files", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_language_choice():
+    pick = transcribe.choose_language
+    assert pick("auto", {"en": .8, "hi": .2}) == ("hi", None)   # some Hindi: do not translate it
+    assert pick("auto", {"en": .97, "hi": .01}) == ("en", None)
+    assert pick("mixed", {"ur": .9, "en": .05}) == ("hi", None)
+    assert pick("mixed", {"fr": .95, "en": .04})[0] == "en"
+    assert pick("auto", {"fr": .95}) == ("fr", "other_language")
+    assert pick("en", {"hi": .9, "en": .1}) == ("en", "hindi_in_english")
+
+
+def test_missing_word_times_are_not_invented():
+    out = transcribe.build_segment(RawSegment("a b", 1, 2), 10, "en", 60)
+    assert (out["start"], out["end"]) == (11, 12)
+    assert all(w["start"] is None and w["timing"] == "missing" for w in out["words"])
+
+
+def test_long_speech_is_covered_without_gaps():
+    audio = np.random.default_rng(0).integers(-999, 999, 16000 * 70).astype(np.int16)
+    spans = list(transcribe.split_long(audio, [(0, len(audio))], 15))
+    assert spans[0][0] == 0 and spans[-1][1] == len(audio)
+    assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+    assert all(e - s <= 15 * 16000 for s, e in spans)
+
+
+def test_split_words_are_joined():
+    raw = RawSegment("The U.S. won", 0, 2, [RawWord(" The", 0, .4, .9), RawWord(" U", .4, .6, .9),
+                                            RawWord(".S.", .6, .9, .4), RawWord(" won", .9, 1.2, .9)])
+    out = transcribe.build_segment(raw, 0, "en", 60)["words"]
+    assert [w["text"] for w in out] == ["The", "U.S.", "won"]
+    assert (out[1]["start"], out[1]["end"], out[1]["confidence"]) == (.4, .9, .4)
