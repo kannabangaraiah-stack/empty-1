@@ -27,6 +27,17 @@ class RawSegment:
 class Engine(ABC):
     name = "engine"
     notices: list[str] = []
+    # How to look for changes of language. Phrases are checked in windows of this length.
+    window_seconds = 28
+    # A window counts as English when the share of Hindi is below this...
+    hindi_share = 0.15
+    # ...and, if surer_share is set, a stretch shorter than this must be below surer_share.
+    short_english_seconds = 0
+    surer_share = 0.0
+
+    def max_seconds(self, language: str) -> float:
+        """Longest piece to transcribe at once."""
+        return 28
 
     @abstractmethod
     def language_scores(self, audio) -> dict[str, float]:
@@ -35,6 +46,10 @@ class Engine(ABC):
     def quick_language_scores(self, audio) -> dict[str, float]:
         """Same, but may trade accuracy for speed. Called for every phrase."""
         return self.language_scores(audio)
+
+    @abstractmethod
+    def align(self, audio, language: str, words: list[str]) -> list[RawWord]:
+        """Find when each given word is said. Returns one RawWord per word."""
 
     @abstractmethod
     def transcribe(self, audio, language: str, prompt: str | None,

@@ -6,12 +6,14 @@ from dataclasses import dataclass, fields
 # "W." and "U.S." are initials, not the end of a sentence.
 SENTENCE_END = re.compile(r"(?:[!?।…]|(?<!\b[A-Z])\.)[\"'”’)]*$")
 
+CLAUSE_END = re.compile(r"[,;:–—-][\"'”’)]*$")
+
 
 @dataclass
 class Grouping:
-    line_chars: int = 32
+    line_chars: int = 20
     lines: int = 2
-    max_seconds: float = 5.0
+    max_seconds: float = 3.0
     pause: float = 0.6
 
     LIMITS = {"line_chars": (10, 80), "lines": (1, 3), "max_seconds": (0.5, 10),
@@ -60,12 +62,12 @@ def balanced(words, width, max_lines):
 
 def group(segments, rules):
     """segments: transcript segments whose words carry a 'display' text."""
-    captions, current = [], []
+    captions, sentence = [], []
 
     def close():
-        if current:
-            captions.append(_caption(current, current[0]["start"], current[-1]["end"], rules))
-            current.clear()
+        for words in _best_breaks(sentence, rules) if sentence else []:
+            captions.append(_caption(words, words[0]["start"], words[-1]["end"], rules))
+        sentence.clear()
 
     for segment in segments:
         words = segment["words"]
@@ -75,17 +77,39 @@ def group(segments, rules):
             captions.append(_caption(words, segment["start"], segment["end"], rules))
             continue
         for word in words:
-            if current:
-                previous = current[-1]
-                texts = [w["display"] for w in current] + [word["display"]]
-                if (word["start"] - previous["end"] > rules.pause
-                        or word["end"] - current[0]["start"] > rules.max_seconds
-                        or SENTENCE_END.search(previous["display"])
-                        or wrap(texts, rules.line_chars, rules.lines) is None):
-                    close()
-            current.append(word)
+            if sentence and (word["start"] - sentence[-1]["end"] > rules.pause
+                             or SENTENCE_END.search(sentence[-1]["display"])):
+                close()
+            sentence.append(word)
     close()
     return _tidy_times(captions)
+
+
+def _best_breaks(words, rules):
+    """Split one sentence into the fewest captions that fit, preferring to break after a
+    comma and avoiding captions of one or two leftover words."""
+    best = [(0.0, 0)] + [None] * len(words)  # best[i]: (cost, start) for the first i words
+    for end in range(1, len(words) + 1):
+        for start in range(end - 1, -1, -1):
+            part = words[start:end]
+            fits = (part[-1]["end"] - part[0]["start"] <= rules.max_seconds
+                    and wrap([w["display"] for w in part], rules.line_chars, rules.lines))
+            if not fits and len(part) > 1:
+                break
+            cost = best[start][0] + 1
+            if end < len(words):
+                gap = words[end]["start"] - part[-1]["end"]
+                cost += 0 if CLAUSE_END.search(part[-1]["display"]) else 0.7 - min(gap, 0.5)
+            if len(part) < 3 and len(words) > 2:
+                cost += 0.4
+            if best[end] is None or cost < best[end][0]:
+                best[end] = (cost, start)
+    parts, end = [], len(words)
+    while end:
+        start = best[end][1]
+        parts.append(words[start:end])
+        end = start
+    return parts[::-1]
 
 
 def _caption(words, start, end, rules):

@@ -75,3 +75,8 @@ def test_srt_format():
 def test_initials_do_not_end_a_caption():
     out = captions.group([seg(words("U.S. President George W. Bush spoke. Then left"))], Grouping(80, 2, 9))
     assert [" ".join(c["lines"]) for c in out] == ["U.S. President George W. Bush spoke.", "Then left"]
+
+
+def test_prefers_to_break_after_a_comma():
+    out = captions.group([seg(words("I had a friend, calm brain sharp mind always", step=.3))], Grouping())
+    assert out[0]["words"][-1]["display"] == "friend,"

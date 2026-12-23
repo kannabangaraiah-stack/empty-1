@@ -12,10 +12,8 @@ from .media import to_float
 # Shows the model the style we want: Hindi in Devanagari, English in English.
 MIXED_PROMPT = "आज हम stock market के बारे में बात करेंगे, और फिर अपना portfolio check करेंगे।"
 HINDI_FAMILY = ("hi", "ur")  # spoken Hindi and Urdu are often confused
-HINDI_SHARE = 0.15           # at or above this, treat the piece as containing Hindi
 BLOCK = 600 * SAMPLE_RATE
-MAX_SECONDS = 28        # the model hears at most 30 seconds at once
-SPOTTING_SHARE = 0.05   # part of the progress bar for the language check
+SPOTTING_SHARE = 0.15   # part of the progress bar for the language check
 
 
 def find_speech(audio):
@@ -35,12 +33,32 @@ def find_speech(audio):
         position = next_position
 
 
+def smooth(phrases, engine):
+    """phrases: (start, end, language, hindi share). A short English stretch inside
+    Hindi is treated as Hindi unless the check was very sure."""
+    if not engine.short_english_seconds:
+        return [p[:3] for p in phrases]
+    out, i = [], 0
+    while i < len(phrases):
+        j = i
+        while j < len(phrases) and phrases[j][2] == phrases[i][2]:
+            j += 1
+        run = phrases[i:j]
+        short = run[-1][1] - run[0][0] < engine.short_english_seconds * SAMPLE_RATE
+        unsure = max(p[3] for p in run) >= engine.surer_share
+        flip = run[0][2] == "en" and short and unsure and len(run) < len(phrases)
+        out += [(s, e, "hi" if flip else language) for s, e, language, _ in run]
+        i = j
+    return out
+
+
 def make_pieces(phrases, max_seconds):
-    """Join neighbouring (start, end, language) phrases that share a language."""
-    limit = int(max_seconds * SAMPLE_RATE)
+    """Join neighbouring (start, end, language) phrases that share a language.
+    max_seconds(language) is the longest piece allowed."""
     pieces = []
     for start, end, language in phrases:
-        if pieces and language == pieces[-1][2] and end - pieces[-1][0] <= limit \
+        if pieces and language == pieces[-1][2] \
+                and end - pieces[-1][0] <= max_seconds(language) * SAMPLE_RATE \
                 and start - pieces[-1][1] < 2 * SAMPLE_RATE:
             pieces[-1][1] = max(end, pieces[-1][1])
         else:
@@ -71,11 +89,17 @@ def split_long(audio, spans, max_seconds):
         yield start, end
 
 
-def choose_language(mode, scores):
-    """Return (language to use, warning code or None)."""
+def hindi_share(scores):
+    """Hindi compared only with English: similar languages are usually misheard Hindi."""
     hindi = sum(scores.get(code, 0) for code in HINDI_FAMILY)
-    english = scores.get("en", 0)
+    both = hindi + scores.get("en", 0)
+    return hindi / both if both else 0
+
+
+def choose_language(mode, scores, threshold=0.15):
+    """Return (language to use, warning code or None)."""
     if mode == "en":
+        hindi = sum(scores.get(code, 0) for code in HINDI_FAMILY)
         return "en", "hindi_in_english" if hindi > 0.6 else None
     if mode == "hi":
         return "hi", None
@@ -83,9 +107,7 @@ def choose_language(mode, scores):
         top = max(scores, key=scores.get)
         if top not in (*HINDI_FAMILY, "en") and scores[top] > 0.85:
             return top, "other_language"
-    # Compare only Hindi with English; similar languages are usually misheard Hindi.
-    share = hindi / (hindi + english) if hindi + english else 0
-    return ("hi" if share >= HINDI_SHARE else "en"), None
+    return ("hi" if hindi_share(scores) >= threshold else "en"), None
 
 
 def join_fragments(words):
@@ -134,21 +156,25 @@ WARNINGS = {
 
 
 def run(engine, audio, mode, vocabulary, on_progress, cancelled):
-    """Returns (segments, warnings). on_progress(fraction)."""
+    """Returns (segments, pieces, warnings). on_progress(fraction).
+    pieces lists what was transcribed together: [start, end, language] in seconds."""
     duration = len(audio) / SAMPLE_RATE
+    mixed = mode in ("auto", "mixed")
     phrases = []
-    for start, end in split_long(audio, find_speech(audio), MAX_SECONDS):
+    window = engine.window_seconds if mixed else engine.max_seconds(mode)
+    for start, end in split_long(audio, find_speech(audio), window):
         if cancelled.is_set():
-            return [], []
-        language = mode
-        if mode in ("auto", "mixed"):
+            return [], [], []
+        language, share = mode, 1
+        if mixed:
             scores = engine.quick_language_scores(to_float(audio[start:end]))
-            language = choose_language(mode, scores)[0]
-        phrases.append((start, end, language))
+            language = choose_language(mode, scores, engine.hindi_share)[0]
+            share = hindi_share(scores)
+        phrases.append((start, end, language, share))
         on_progress(SPOTTING_SHARE * end / len(audio))
 
-    segments, codes = [], []
-    for start, end, language in make_pieces(phrases, MAX_SECONDS):
+    segments, pieces, codes = [], [], []
+    for start, end, language in make_pieces(smooth(phrases, engine), engine.max_seconds):
         if cancelled.is_set():
             break
         piece = to_float(audio[start:end])
@@ -160,5 +186,6 @@ def run(engine, audio, mode, vocabulary, on_progress, cancelled):
         prompt = MIXED_PROMPT if language == "hi" and mode != "hi" else None
         for raw in engine.transcribe(piece, language, prompt, vocabulary):
             segments.append(build_segment(raw, start / SAMPLE_RATE, language, duration))
+        pieces.append([start / SAMPLE_RATE, end / SAMPLE_RATE, language])
         on_progress(SPOTTING_SHARE + (1 - SPOTTING_SHARE) * end / len(audio))
-    return segments, [WARNINGS[c] for c in codes]
+    return segments, pieces, [WARNINGS[c] for c in codes]

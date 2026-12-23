@@ -13,6 +13,9 @@ from .config import MODELS_DIR, ROOT
 GB = 1024 ** 3
 # Best first. size = download in bytes; ram = total computer memory advised, in GB.
 CATALOG = [
+    {"id": "hinglish", "label": "Hinglish specialist", "size": 3_730_000_000, "ram": 7,
+     "needs": ["duolect-hinglish-turbo", "large-v3-turbo", "small"],
+     "note": "Best for mixed Hindi and English. About twice as slow as Accurate."},
     {"id": "large-v3", "label": "Largest", "size": 3_090_000_000, "ram": 12,
      "note": "Worth trying on difficult recordings. Slowest without a graphics card."},
     {"id": "large-v3-turbo", "label": "Accurate", "size": 1_620_000_000, "ram": 7,
@@ -21,8 +24,19 @@ CATALOG = [
      "note": "For older computers. Expect many Hindi and Hinglish mistakes."},
 ]
 BY_ID = {m["id"]: m for m in CATALOG}
-# Small helper that decides the language of each phrase. Comes with every model.
-SPOTTER = {"id": "tiny", "size": 78_000_000}
+# What is really downloaded: folder name -> (source, bytes). "tiny" and "small" also act as
+# helpers that decide the language of each phrase.
+FILES = {
+    "duolect-hinglish-turbo": ("Hamzakhan27/duolect-hinglish-turbo-ct2", 1_623_000_000),
+    "large-v3": ("large-v3", 3_090_000_000),
+    "large-v3-turbo": ("large-v3-turbo", 1_620_000_000),
+    "small": ("small", 486_000_000),
+    "tiny": ("tiny", 78_000_000),
+}
+
+
+def parts(model_id: str) -> list[str]:
+    return BY_ID[model_id].get("needs") or [model_id, "tiny"]
 
 
 class DownloadError(Exception):
@@ -34,7 +48,7 @@ def path(model_id: str) -> Path:
 
 
 def is_downloaded(model_id: str) -> bool:
-    return all((path(m) / ".complete").exists() for m in (model_id, SPOTTER["id"]))
+    return all((path(m) / ".complete").exists() for m in parts(model_id))
 
 
 def gpu_available() -> bool:
@@ -50,12 +64,7 @@ def memory_gb() -> float:
 
 
 def recommended() -> str:
-    """Most accurate model that suits this computer. Without a graphics card that is
-    turbo: on our Hindi test it made as many errors as large-v3 in half the time."""
-    for m in CATALOG:
-        if memory_gb() >= m["ram"] and (m["id"] != "large-v3" or gpu_available()):
-            return m["id"]
-    return CATALOG[-1]["id"]
+    return "hinglish" if memory_gb() >= BY_ID["hinglish"]["ram"] else "small"
 
 
 def describe() -> dict:
@@ -80,25 +89,32 @@ def _bytes_on_disk(folder: Path) -> int:
 
 
 def download(model_id: str, on_progress, cancelled: threading.Event) -> None:
-    for m in (SPOTTER, BY_ID[model_id]):
-        if not (path(m["id"]) / ".complete").exists() and not cancelled.is_set():
-            _download_one(m, on_progress, cancelled)
+    missing = [p for p in parts(model_id) if not (path(p) / ".complete").exists()]
+    total, done = sum(FILES[p][1] for p in missing), 0
+    for part in missing:
+        if cancelled.is_set():
+            return
+        size = FILES[part][1]
+        _download_one(part, lambda b: on_progress(min(0.99, (done + min(b, size)) / total)),
+                      cancelled)
+        done += size
 
 
-def _download_one(model, on_progress, cancelled) -> None:
+def _download_one(part, on_bytes, cancelled) -> None:
     """Runs in a separate process so that it can be cancelled at any moment."""
-    model_id, folder = model["id"], path(model["id"])
+    folder = path(part)
     folder.mkdir(parents=True, exist_ok=True)
     log = folder / "download.log"
     with open(log, "w", encoding="utf-8") as out:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "captioner.download_model", model_id, str(folder)],
+            [sys.executable, "-m", "captioner.download_model", FILES[part][0],
+             str(folder)],
             stdout=out, stderr=out, cwd=ROOT)
         try:
             while proc.poll() is None:
                 if cancelled.is_set():
                     return
-                on_progress(min(0.99, _bytes_on_disk(folder) / model["size"]))
+                on_bytes(_bytes_on_disk(folder))
                 time.sleep(0.5)
         finally:
             if proc.poll() is None:

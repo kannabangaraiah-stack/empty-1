@@ -4,7 +4,9 @@ data/<id>/
   source.*          your original file, never changed
   audio.pcm         sound prepared for the model
   preview.mp3       sound for playback in the page
-  transcript.json   raw words and timings exactly as recognised
+  transcript.json   raw words and timings exactly as recognised, never changed
+  script.json       your own text matched to the audio, if you added it
+  english.json      English captions, if you made them
   job.json          name, status and settings
 """
 import json
@@ -16,10 +18,10 @@ import threading
 import time
 import uuid
 
-from . import engines, media, models, transcribe
+from . import align, engines, media, models, transcribe
 from .config import DATA_DIR
 
-BUSY = ("importing", "queued", "downloading", "loading", "transcribing")
+BUSY = ("importing", "queued", "downloading", "loading", "transcribing", "matching")
 log = logging.getLogger("captioner")
 
 
@@ -66,9 +68,22 @@ class Jobs:
             if self.folder(job["id"]).exists():
                 _write_json(self.folder(job["id"]) / "job.json", job)
 
-    def transcript(self, job):
-        path = self.folder(job["id"]) / "transcript.json"
+    def read(self, job, name):
+        path = self.folder(job["id"]) / f"{name}.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def transcript(self, job):
+        """What to show: the user's own text when there is one."""
+        return self.read(job, "script") or self.read(job, "transcript")
+
+    def save_english(self, job, items):
+        _write_json(self.folder(job["id"]) / "english.json", {"items": items})
+        self.update(job, has_english=True)
+
+    def forget(self, job, *names):
+        for name in names:
+            (self.folder(job["id"]) / f"{name}.json").unlink(missing_ok=True)
+        self.update(job, **{f"has_{name}": False for name in names})
 
     # ---- importing
     def new(self, filename):
@@ -111,6 +126,15 @@ class Jobs:
         self._queue.put(job)
         return True
 
+    def match_script(self, job, text):
+        with self._lock:
+            if job["status"] in BUSY:
+                return False
+            self._cancel[job["id"]] = threading.Event()
+            self.update(job, status="queued", error=None, progress=0, script_text=text)
+        self._queue.put(job)
+        return True
+
     def cancel(self, job):
         event = self._cancel.get(job["id"])
         if event:
@@ -125,7 +149,7 @@ class Jobs:
                     self._process(job, cancelled)
                 if cancelled.is_set():
                     self._stopped(job)
-            except models.DownloadError as e:
+            except (models.DownloadError, align.ScriptError) as e:
                 self._stopped(job, str(e))
             except MemoryError:
                 self._stopped(job, "This computer ran out of memory. Choose a lighter model.")
@@ -139,7 +163,20 @@ class Jobs:
     def _stopped(self, job, error=None):
         """An earlier finished transcript is still there, so keep showing it."""
         finished = (self.folder(job["id"]) / "transcript.json").exists()
+        job.pop("script_text", None)
         self.update(job, status="done" if finished else "ready", error=error, progress=0)
+
+    def _match(self, job, cancelled):
+        audio = media.open_audio(self.folder(job["id"]) / "audio.pcm")
+        transcript = self.read(job, "transcript")
+        segments, notes = align.run(self._engine, audio, job["script_text"], transcript,
+                                    lambda fraction: job.update(progress=fraction), cancelled)
+        if cancelled.is_set():
+            return
+        job.pop("script_text")
+        _write_json(self.folder(job["id"]) / "script.json", {**transcript, "segments": segments})
+        self.forget(job, "english")  # its lines belonged to the old text
+        self.update(job, status="done", progress=1, has_script=True, warnings=notes)
 
     def _process(self, job, cancelled):
         model_id = job["settings"]["model"]
@@ -153,10 +190,14 @@ class Jobs:
             self._engine = self._engine_model = None  # free memory first
             self._engine = self._create_engine(model_id)
             self._engine_model = model_id
-        self.update(job, status="transcribing", progress=0, started=time.time())
+        matching = "script_text" in job
+        self.update(job, status="matching" if matching else "transcribing", progress=0,
+                    started=time.time())
+        if matching:
+            return self._match(job, cancelled)
         audio = media.open_audio(self.folder(job["id"]) / "audio.pcm")
 
-        segments, warnings = transcribe.run(
+        segments, pieces, warnings = transcribe.run(
             self._engine, audio, job["settings"]["language"], job["settings"]["vocabulary"],
             lambda fraction: job.update(progress=fraction), cancelled)
         if cancelled.is_set():
@@ -165,7 +206,8 @@ class Jobs:
             warnings.append("No speech was found in this file.")
         _write_json(self.folder(job["id"]) / "transcript.json", {
             "engine": self._engine.name, "model": model_id,
-            "language": job["settings"]["language"], "segments": segments})
+            "language": job["settings"]["language"], "segments": segments, "pieces": pieces})
+        self.forget(job, "script", "english")
         self.update(job, status="done", progress=1,
                     seconds_taken=round(time.time() - job["started"], 1),
                     warnings=self._engine.notices + warnings)

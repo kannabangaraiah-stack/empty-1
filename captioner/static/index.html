@@ -65,10 +65,16 @@
 
       <div id="result" hidden>
         <div class="controls">
-          <label class="field">Write Hindi in
+          <label class="field">Captions
+            <select id="speech">
+              <option value="spoken">As spoken</option>
+              <option value="english">English</option>
+            </select>
+          </label>
+          <label class="field" id="modeBox">Write Hindi in
             <select id="mode">
+              <option value="devanagari">Devanagari (हिंदी)</option>
               <option value="roman">Roman letters</option>
-              <option value="devanagari">Devanagari</option>
               <option value="original">Original, as recognised</option>
             </select>
           </label>
@@ -76,13 +82,45 @@
           <details>
             <summary>Caption size</summary>
             <div class="sizes">
-              <label class="field">Letters per line <input id="line_chars" type="number" min="10" max="80" value="32"></label>
+              <label class="field">Letters per line <input id="line_chars" type="number" min="10" max="80" value="20"></label>
               <label class="field">Lines <input id="lines" type="number" min="1" max="3" value="2"></label>
-              <label class="field">Longest (seconds) <input id="max_seconds" type="number" min="0.5" max="10" step="0.5" value="5"></label>
+              <label class="field">Longest (seconds) <input id="max_seconds" type="number" min="0.5" max="10" step="0.5" value="3"></label>
               <label class="field">Split at pauses over (seconds) <input id="pause" type="number" min="0.1" max="3" step="0.1" value="0.6"></label>
             </div>
           </details>
         </div>
+        <div id="englishPanel" class="panel" hidden>
+          <h3>Make English captions</h3>
+          <p>Only the caption text is sent, never your audio. On Gemini's free plan, Google may use that text to improve its products.</p>
+          <div class="row start">
+            <button id="gemini" type="button" class="primary">Translate with Gemini</button>
+            <button id="copyMessage" type="button">Copy a message for ChatGPT instead</button>
+          </div>
+          <form id="keyForm" hidden>
+            <label class="field">Gemini key
+              <input id="key" type="password" autocomplete="off" required>
+              <small>Get a free one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>. It is saved only on this computer.</small>
+            </label>
+            <button>Save key and translate</button>
+          </form>
+          <form id="replyForm" hidden>
+            <label class="field"><span id="replyLabel">Message copied. Paste it into ChatGPT, then paste the whole reply here</span>
+              <textarea id="reply" rows="5" required></textarea>
+            </label>
+            <button>Use this reply</button>
+          </form>
+          <p id="englishError" class="error" role="alert" hidden></p>
+        </div>
+        <details id="scriptBox" class="panel">
+          <summary>Fix words or use my script</summary>
+          <p>Correct the text below, or replace it with your script as you spoke it. The app finds the exact time of every word again and marks places that differ from the audio.</p>
+          <textarea id="scriptText" rows="9" aria-label="Your text"></textarea>
+          <div class="row start">
+            <button id="matchScript" type="button" class="primary">Match to audio</button>
+            <button id="removeScript" type="button" hidden>Go back to the recognised text</button>
+          </div>
+        </details>
+        <div id="spokenOnly">
         <div class="review">
           <span id="reviewText"></span>
           <button id="next" type="button">Next word to check</button>
@@ -91,6 +129,7 @@
           <span class="timing">dashed</span> not sure of the timing
           <span class="sound">dotted</span> spelled by sound
           <span class="hint">Click a word to hear it.</span></p>
+        </div>
         <ol id="captions"></ol>
       </div>
     </div>

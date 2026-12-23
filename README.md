@@ -18,35 +18,49 @@ The first start needs the internet to install its parts. FFmpeg is included.
 
 ## Use it
 
-1. Choose or drop an audio or video file.
-2. Pick the language. Use **Hinglish** when Hindi and English are mixed.
-3. Press **Transcribe**. The first time, this downloads the speech model shown on the button.
-4. Press **Next word to check** to hear the words the model was unsure about.
-5. Choose how Hindi is written, then press **Download SRT**.
+1. Choose or drop an audio or video file, then press **Transcribe**. The first time, this
+   downloads the speech model shown on the button.
+2. Open **Fix words or use my script**. Correct the text, or paste your script the way you
+   actually said it, then press **Match to audio**. The app finds the time of every word again.
+   This is the best way to get accurate Hinglish captions.
+3. Press **Next word to check** to hear the doubtful words.
+4. Choose how Hindi is written, then press **Download SRT**.
 
-Words cannot be corrected inside the app yet. For now, edit the `.srt` in a text editor.
+**English captions:** set **Captions** to **English**, then either
+
+- press **Translate with Gemini**, which needs a free key from
+  [aistudio.google.com/apikey](https://aistudio.google.com/apikey), or
+- press **Copy a message for ChatGPT**, and paste the reply back.
+
+Both keep the original times. Only caption text is sent, never audio. On Gemini's free plan,
+Google may use that text to improve its products.
 
 ## Speech models
 
 | Model | Download | Memory advised | Use it for |
 |---|---|---|---|
-| `large-v3-turbo` | 1.6 GB | 7 GB | Most computers |
-| `large-v3` | 3.1 GB | 12 GB | Computers with an NVIDIA card, or difficult recordings |
-| `small` | 0.5 GB | Any | Older computers. Weak for Hindi |
+| Hinglish specialist | 3.7 GB | 7 GB | Hinglish. The default. About 2 to 3 minutes per minute of audio without a graphics card |
+| Accurate (`large-v3-turbo`) | 1.7 GB | 7 GB | English, or when speed matters. About 1 minute per minute |
+| Largest (`large-v3`) | 3.2 GB | 12 GB | Difficult recordings, with an NVIDIA card |
+| Light (`small`) | 0.6 GB | Any | Older computers. Weak for Hindi |
 
-The app suggests one for your computer. After the download, transcription works offline.
+After the download, transcription works offline.
 
 ## What to expect
 
-- Speech models make mistakes, more so with Hindi, names and noisy audio. The marks
-  catch only some of them, and few of the Hindi ones, so read the captions before publishing.
-- In our tests with read-aloud sentences, about 1 in 16 English words and 1 in 3 Hindi words
-  differed from the correct text. About half of the Hindi ones were close misspellings.
-- **Roman letters** changes only how words are written. Words from the built-in list are used
-  first; others are spelled by sound and get a dotted underline. Choose **Original** to see
-  exactly what was recognised.
-- Add your own spellings in `captioner/words.py`.
-- Turning Roman Hindi back into Devanagari works only for common words.
+- Speech models make many mistakes on fast Hinglish. On our test reel, about 1 in 3 Hinglish
+  words were wrong before matching a script, and the marks catch only some of them.
+- Your script has to be in the words and language you spoke. An English script for Hinglish
+  speech is refused; use the English captions option for that.
+- If you said something that is not in your script, the app tells you where.
+- **Roman letters** uses a word list first; other words are spelled by sound and get a dotted
+  underline. Add your own spellings in `captioner/words.py`.
+
+## Credits
+
+The Hinglish specialist uses [Duolect](https://huggingface.co/Hamzakhan27/duolect-hinglish-turbo-ct2)
+by Hamzakhan27, licensed CC BY-SA 4.0. The others are OpenAI Whisper models, run with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper).
 
 ## Where files are kept
 

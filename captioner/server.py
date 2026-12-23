@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import captions, models, script
+from . import captions, models, script, translate
 from .jobs import Jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -20,6 +20,10 @@ STATIC = Path(__file__).parent / "static"
 UNSURE_BELOW = {"en": 0.7}
 UNSURE_BELOW_OTHERS = 0.8
 LOCAL_NAMES = {"127.0.0.1", "localhost", "testserver"}
+
+
+class TextRequest(BaseModel):
+    text: str = Field(max_length=400_000)
 
 
 class StartRequest(BaseModel):
@@ -46,7 +50,10 @@ def build_captions(transcript, options):
         words = []
         for w in segment["words"]:
             text, change = script.display(w["text"], mode, english)
-            low = w["confidence"] is not None and w["confidence"] < limit
+            if "source" in w:  # the user's own words: mark only real differences
+                low = w["doubt"]
+            else:
+                low = w["confidence"] is not None and w["confidence"] < limit
             words.append({**w, "display": text, "change": change, "unsure": low})
         segments.append({**segment, "words": words})
     return captions.group(segments, rules)
@@ -145,15 +152,75 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
             raise HTTPException(409, "This file has not been transcribed yet.")
         return transcript
 
-    @app.get("/api/files/{job_id}/captions")
-    def get_captions(request: Request, job=Depends(find), options=Depends(view)):
+    def make(request, job, options, speech):
         transcript = load(request, job)
-        return {"model": transcript["model"], "captions": build_captions(transcript, options)}
+        if speech == "spoken":
+            return build_captions(transcript, options)
+        english = request.app.state.jobs.read(job, "english")
+        if not english:
+            raise HTTPException(409, "There are no English captions yet.")
+        return translate.to_captions(english["items"], options[0])
+
+    def to_translate(request, job):
+        """Longer lines than on screen, so that whole thoughts are translated. Always grouped
+        the same way, so the numbers in a pasted reply still fit."""
+        rules = captions.Grouping(line_chars=80, lines=1, max_seconds=6)
+        return build_captions(load(request, job), (rules, "devanagari", True))
+
+    @app.get("/api/files/{job_id}/text")
+    def get_text(request: Request, job=Depends(find), options=Depends(view)):
+        lines = build_captions(load(request, job), options)
+        return {"text": "\n".join(" ".join(c["lines"]) for c in lines)}
+
+    @app.post("/api/files/{job_id}/script")
+    def set_script(body: TextRequest, request: Request, job=Depends(find)):
+        load(request, job)
+        if not request.app.state.jobs.match_script(job, body.text):
+            raise HTTPException(409, "Please wait until this file is finished.")
+        return job
+
+    @app.delete("/api/files/{job_id}/script")
+    def remove_script(request: Request, job=Depends(find)):
+        request.app.state.jobs.forget(job, "script", "english")
+        request.app.state.jobs.update(job, warnings=[])
+        return job
+
+    @app.get("/api/files/{job_id}/translation-message")
+    def translation_message(request: Request, job=Depends(find)):
+        return {"text": translate.message(to_translate(request, job))}
+
+    @app.post("/api/files/{job_id}/english")
+    def make_english(request: Request, body: TextRequest | None = None, job=Depends(find)):
+        """With text: a pasted reply. Without: ask Gemini."""
+        source = to_translate(request, job)
+        try:
+            lines = translate.read_reply(body.text, len(source)) if body \
+                else translate.gemini(source)
+        except translate.TranslationError as e:
+            raise HTTPException(422, str(e))
+        request.app.state.jobs.save_english(
+            job, [[c["start"], c["end"], line] for c, line in zip(source, lines)])
+        return job
+
+    @app.get("/api/gemini-key")
+    def has_key():
+        return {"saved": bool(translate.saved_key())}
+
+    @app.put("/api/gemini-key")
+    def set_key(body: TextRequest):
+        translate.save_key("".join(body.text.split()))
+        return has_key()
+
+    @app.get("/api/files/{job_id}/captions")
+    def get_captions(request: Request, job=Depends(find), options=Depends(view),
+                     speech: Literal["spoken", "english"] = "spoken"):
+        return {"captions": make(request, job, options, speech)}
 
     @app.get("/api/files/{job_id}/srt")
-    def get_srt(request: Request, job=Depends(find), options=Depends(view)):
-        text = captions.to_srt(build_captions(load(request, job), options))
-        name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", job["name"]) + ".srt"
+    def get_srt(request: Request, job=Depends(find), options=Depends(view),
+                speech: Literal["spoken", "english"] = "spoken"):
+        text = captions.to_srt(make(request, job, options, speech))
+        name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", job["name"]) + (".english.srt" if speech == "english" else ".srt")
         return Response(text.encode("utf-8"), media_type="application/x-subrip; charset=utf-8",
                         headers={"Content-Disposition":
                                  f"attachment; filename*=UTF-8''{quote(name, safe='')}"})

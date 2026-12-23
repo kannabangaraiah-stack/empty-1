@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from captioner import jobs as jobs_module
-from captioner import models, transcribe
+from captioner import models, transcribe, translate
 from captioner.engines import Engine, RawSegment, RawWord
 from captioner.media import ffmpeg_path
 from captioner.server import create_app
@@ -21,6 +21,10 @@ class FakeEngine(Engine):
     def language_scores(self, audio):
         return {"hi": .6, "en": .3}
 
+    def align(self, audio, language, words):
+        return [RawWord(w, i * .3, i * .3 + .3, .01 if w == "wrong" else .9)
+                for i, w in enumerate(words)]
+
     def transcribe(self, audio, language, prompt, vocabulary):
         if self.hold:
             self.hold.wait(10)
@@ -31,6 +35,7 @@ class FakeEngine(Engine):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs_module, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(translate, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(models, "is_downloaded", lambda m: m == "small")
     monkeypatch.setattr(transcribe, "find_speech", lambda a: [(0, len(a))])
     FakeEngine.hold = None
@@ -93,7 +98,7 @@ def test_transcribe_and_export(client, tmp_path):
     assert begin(client, job).status_code == 200
     wait(client, job, "done")
     url = f"/api/files/{job['id']}"
-    srt = client.get(url + "/srt")
+    srt = client.get(url + "/srt?mode=roman")
     assert srt.content.decode("utf-8") == "1\n00:00:00,100 --> 00:00:01,000\naaj stock\n\n"
     assert ".srt" in srt.headers["content-disposition"]
     assert "आज stock" in client.get(url + "/srt?mode=original").content.decode("utf-8")
@@ -141,7 +146,7 @@ def test_language_choice():
 def test_phrases_in_different_languages_are_never_joined():
     s = 16000
     pieces = transcribe.make_pieces([(0, 2*s, "hi"), (2*s, 4*s, "hi"), (4*s, 6*s, "en"),
-                                     (6*s, 30*s, "en"), (30*s, 40*s, "en")], 28)
+                                     (6*s, 30*s, "en"), (30*s, 40*s, "en")], lambda language: 28)
     assert pieces == [[0, 4*s, "hi"], [4*s, 30*s, "en"], [30*s, 40*s, "en"]]
 
 
@@ -165,3 +170,69 @@ def test_split_words_are_joined():
     out = transcribe.build_segment(raw, 0, "en", 60)["words"]
     assert [w["text"] for w in out] == ["The", "U.S.", "won"]
     assert (out[1]["start"], out[1]["end"], out[1]["confidence"]) == (.4, .9, .4)
+
+
+def finished(client, tmp_path):
+    job = wait(client, send(client, make(tmp_path / "a.wav")), "ready")
+    begin(client, job)
+    wait(client, job, "done")
+    return f"/api/files/{job['id']}", job
+
+
+def test_own_text(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    assert client.post(url + "/script", json={"text": "आज stock wrong"}).status_code == 200
+    done = wait(client, job, "done")
+    assert done["has_script"]
+    words = client.get(url + "/captions?mode=original").json()["captions"][0]["words"]
+    assert [(w["text"], w["unsure"]) for w in words] == [("आज", False), ("stock", False), ("wrong", True)]
+    client.post(url + "/script", json={"text": "completely different sentence here"})
+    done = wait(client, job, "done")
+    assert "does not match" in done["error"] and done["has_script"]  # the good one is kept
+    client.delete(url + "/script")
+    assert "wrong" not in client.get(url + "/srt").text
+
+
+def test_english_by_paste(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    assert client.get(url + "/srt?speech=english").status_code == 409
+    assert "1. आज stock" in client.get(url + "/translation-message").json()["text"]
+    assert client.post(url + "/english", json={"text": "Sure! Here it is"}).status_code == 422
+    assert client.post(url + "/english", json={"text": "Sure:\n**1.** Stocks today"}).status_code == 200
+    srt = client.get(url + "/srt?speech=english")
+    assert srt.text == "1\n00:00:00,100 --> 00:00:01,000\nStocks today\n\n"
+    assert ".english.srt" in srt.headers["content-disposition"]
+    client.post(url + "/script", json={"text": "आज stock"})
+    assert not wait(client, job, "done")["has_english"]  # belonged to the old text
+
+
+def test_gemini(client, tmp_path, monkeypatch):
+    import io
+    import urllib.error
+    url, _ = finished(client, tmp_path)
+    assert "key" in client.post(url + "/english").json()["detail"]
+    assert client.put("/api/gemini-key", json={"text": " secret\n"}).json() == {"saved": True}
+    assert (tmp_path / "data/gemini-key.txt").stat().st_mode & 0o077 == 0
+    asked = []
+
+    def ask(model, key, prompt):
+        asked.append((model, key))
+        if len(asked) == 1:
+            raise urllib.error.HTTPError("", 429, "", {}, io.BytesIO(b"quota"))
+        return "1. Stocks today"
+    monkeypatch.setattr(translate, "_ask", ask)
+    assert client.post(url + "/english").status_code == 200
+    assert [k for _, k in asked] == ["secret", "secret"] and asked[0][0] != asked[1][0]
+
+    def refuse(*_):
+        raise urllib.error.HTTPError("", 400, "", {}, io.BytesIO(b"API key not valid"))
+    monkeypatch.setattr(translate, "_ask", refuse)
+    assert "did not accept" in client.post(url + "/english").json()["detail"]
+
+
+def test_short_english_inside_hindi_is_kept_with_hindi():
+    s, rules = 16000, FakeEngine()
+    rules.short_english_seconds, rules.surer_share = 6, .02
+    p = [(0, 4*s, "hi", .9), (4*s, 8*s, "en", .05), (8*s, 12*s, "hi", .9),
+         (12*s, 16*s, "en", .001), (16*s, 20*s, "hi", .9), (20*s, 24*s, "en", .05), (24*s, 28*s, "en", .05)]
+    assert [x[2] for x in transcribe.smooth(p, rules)] == ["hi", "hi", "hi", "en", "hi", "en", "en"]
