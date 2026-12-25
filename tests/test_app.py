@@ -236,3 +236,19 @@ def test_short_english_inside_hindi_is_kept_with_hindi():
     p = [(0, 4*s, "hi", .9), (4*s, 8*s, "en", .05), (8*s, 12*s, "hi", .9),
          (12*s, 16*s, "en", .001), (16*s, 20*s, "hi", .9), (20*s, 24*s, "en", .05), (24*s, 28*s, "en", .05)]
     assert [x[2] for x in transcribe.smooth(p, rules)] == ["hi", "hi", "hi", "en", "hi", "en", "en"]
+
+
+def test_failed_transcription_keeps_the_file(client, tmp_path, monkeypatch):
+    job = wait(client, send(client, make(tmp_path / "a.wav")), "ready")
+
+    def crash(*_):
+        raise RuntimeError("model crashed")
+    working = FakeEngine.transcribe
+    monkeypatch.setattr(FakeEngine, "transcribe", crash)
+    begin(client, job)
+    failed = wait(client, job, "ready")
+    assert "model crashed" in failed["error"]
+    assert client.get(f"/api/files/{job['id']}/audio").status_code == 200
+    monkeypatch.setattr(FakeEngine, "transcribe", working)
+    begin(client, job)  # the same file works on the next try, without importing again
+    assert wait(client, job, "done")["error"] is None
