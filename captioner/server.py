@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import captions, edit, models, translate, vocabulary
+from . import captions, cuts, edit, models, translate, vocabulary
 from .jobs import Jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -29,11 +29,12 @@ class Place(BaseModel):
 
 class Operation(BaseModel):
     type: Literal["text", "check", "delete", "insert", "replace", "restore", "time", "shift",
-                  "split", "merge", "move", "bounds", "regroup", "undo", "redo", "ignore"]
+                  "split", "merge", "move", "bounds", "cut", "regroup", "undo", "redo", "ignore"]
     id: int = -1
     text: str = Field("", max_length=200)
     where: Literal["before", "after"] = "after"
     to: Literal["next", "previous"] = "next"
+    how: Literal["delete", "before", "after"] = "delete"
     start: float | None = Field(None, allow_inf_nan=False)
     end: float | None = Field(None, allow_inf_nan=False)
     by: float = Field(0, ge=-5, le=5)
@@ -154,15 +155,17 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         return job
 
     @app.get("/api/files/{job_id}/audio")
-    def audio(request: Request, job=Depends(find)):
-        path = request.app.state.jobs.folder(job["id"]) / "audio.wav"
+    def audio(request: Request, job=Depends(find), original: bool = False):
+        path = request.app.state.jobs.sound(job, original)
         if job["duration"] is None or not path.exists():
             raise HTTPException(404, "No audio yet.")
         return FileResponse(path, media_type="audio/wav")
 
     @app.get("/api/files/{job_id}/peaks")
-    def peaks(request: Request, job=Depends(find)):
-        path = request.app.state.jobs.folder(job["id"]) / "peaks.bin"
+    def peaks(request: Request, job=Depends(find), original: bool = False):
+        path = request.app.state.jobs.sound(job, original).with_suffix(".bin")
+        if path.name == "audio.bin":
+            path = path.with_name("peaks.bin")
         if job["duration"] is None or not path.exists():
             raise HTTPException(404, "No audio yet.")
         return FileResponse(path, media_type="application/octet-stream")
@@ -184,8 +187,10 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
             last_view[key] = made
         return last_view[key]
 
-    def state(project):
-        return {"version": project["version"], "manual": project["manual"],
+    def state(job, project):
+        return {"audio": job.get("audio"),
+                "history": [{"label": s["label"], "when": s.get("when"), "audio": s.get("audio", False)}
+                            for s in project["undo"]], "version": project["version"], "manual": project["manual"],
                 "undo": project["undo"][-1]["label"] if project["undo"] else None,
                 "redo": project["redo"][-1]["label"] if project["redo"] else None}
 
@@ -196,7 +201,9 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         english = request.app.state.jobs.read(job, "english")
         if not english:
             raise HTTPException(409, "There are no English captions yet.")
-        return translate.to_captions(english["items"], options[0])
+        project = load(request, job)
+        items = cuts.follow(english["items"], english.get("clips") or project["clips"], project["clips"])
+        return translate.to_captions(items, options[0])
 
     def to_translate(request, job):
         """Longer lines than on screen, so that whole thoughts are translated. Always grouped
@@ -239,7 +246,7 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
                                      "version was loaded. Please try again.")
         old = show(job, before, options)
         at, out, put = edit.difference(old, show(job, after, options))
-        return plain_json({**state(after), "at": at, "removed": len(out), "captions": put})
+        return plain_json({**state(job, after), "at": at, "removed": len(out), "captions": put})
 
     @app.get("/api/files/{job_id}/suggestions")
     def suggestions(request: Request, job=Depends(find), options=Depends(view)):
@@ -270,21 +277,26 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
     def translation_message(request: Request, job=Depends(find)):
         source = to_translate(request, job)
         # Kept, so that the numbers in the reply fit even if words are edited meanwhile.
-        request.app.state.jobs.write(job, "english_source", source)
+        request.app.state.jobs.write(job, "english_source",
+                                     {"lines": source, "clips": load(request, job)["clips"]})
         return {"text": translate.message([line for _, _, line in source])}
 
     @app.post("/api/files/{job_id}/english")
     def make_english(request: Request, body: TextRequest | None = None, job=Depends(find)):
         """With text: a pasted reply. Without: ask Gemini."""
         store = request.app.state.jobs
-        source = (body and store.read(job, "english_source")) or to_translate(request, job)
+        asked = body and store.read(job, "english_source")
+        if not isinstance(asked, dict):
+            asked = {"lines": to_translate(request, job), "clips": load(request, job)["clips"]}
+        source = asked["lines"]
         try:
             lines = translate.read_reply(body.text, len(source)) if body \
                 else translate.gemini([line for _, _, line in source])
         except translate.TranslationError as e:
             raise HTTPException(422, str(e))
         store.save_english(
-            job, [[start, end, line] for (start, end, _), line in zip(source, lines)], source)
+            job, [[start, end, line] for (start, end, _), line in zip(source, lines)], source,
+            asked["clips"])
         return job
 
     @app.get("/api/gemini-key")
@@ -300,11 +312,15 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
     def get_captions(request: Request, job=Depends(find), options=Depends(view),
                      speech: Literal["spoken", "english"] = "spoken"):
         made = {"captions": make(request, job, options, speech)}
-        if speech == "spoken":
-            made.update(state(load(request, job)))
-        else:
-            source = request.app.state.jobs.read(job, "english").get("source")
-            made["outdated"] = source is not None and source != to_translate(request, job)
+        project = load(request, job)
+        made.update(state(job, project))
+        if speech == "english":
+            english = request.app.state.jobs.read(job, "english")
+            source = english.get("source")
+            if source is not None:  # whole lines that were cut do not make the others wrong
+                source = cuts.follow(source, english.get("clips") or project["clips"], project["clips"])
+                made["outdated"] = " ".join(x[2] for x in source) != \
+                    " ".join(x[2] for x in to_translate(request, job))
         return plain_json(made)
 
     @app.get("/api/files/{job_id}/srt")

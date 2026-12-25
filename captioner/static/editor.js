@@ -28,21 +28,28 @@ const Editor = (() => {
         const result = await post(`files/${id}/edit?${query()}`, { version: project.version, op });
         if (current?.id !== id) return;
         current.has_edits = true;
-        spliceCaptions(result);
+        const newSound = (current.audio?.v ?? null) !== (result.audio?.v ?? null);
+        current.audio = result.audio;
+        if ($("speech").value === "spoken") spliceCaptions(result);
+        else { project = result; state(); await showCaptions(); }
+        if (newSound) {
+          if (op.type === "cut") Timeline.goTo(op.start);
+          Cut.clear(); showFacts(); await Timeline.open(current);
+        }
         $("saved").textContent = "All changes saved";
         if (op.type === "undo" || op.type === "redo") showPlace(result);
       } catch (e) {
         $("saved").textContent = "Not saved";
         if (e.status === 409) await showCaptions();
         if (item) fill();
-        say(item && !panel.hidden ? "editError" : "error", e.message);
+        say(op.type === "cut" ? "cutError" : item && !panel.hidden ? "editError" : "error", e.message);
       }
     });
     return queue;
   }
   function showPlace(result) {
     const row = rows[Math.min(result.at, rows.length - 1)];
-    if (row && (result.captions.length || result.removed)) Timeline.reveal(row.li);
+    if (row && $("speech").value === "spoken" && (result.captions.length || result.removed)) Timeline.reveal(row.li);
   }
 
   /* ---- the panel sits under the caption of the selected word ---- */
@@ -67,12 +74,13 @@ const Editor = (() => {
     put("wordStart", w.start === null ? "" : time(w.start)); put("wordEnd", w.end === null ? "" : time(w.end));
     put("capStart", time(c.start)); put("capEnd", time(c.end));
     $("earlier").disabled = $("later").disabled = w.start === null;
-    $("asIs").hidden = !w.unsure;
+    $("asIs").hidden = !w.unsure && !w.clipped;
     $("putBack").hidden = !w.edited.some(e => e !== "added");
     const old = [];
     if (w.was) old.push(`recognised as "${w.was}"`);
     if (w.was_time && w.was_time[0] !== null) old.push(`first timed ${time(w.was_time[0])} to ${time(w.was_time[1])}`);
     if (w.added) old.push("added by you" + (w.timing === "estimate" ? ", and its time is only a guess" : ""));
+    if (w.clipped) old.push("part of this word was cut from the audio, so listen and correct or delete it");
     if (w.spell) old.push(`your Roman spelling of "${w.text}"`);
     $("editNote").textContent = old.length ? old.join("; ").replace(/^./, x => x.toUpperCase()) + "." : "";
     $("remember").hidden = !w.was || w.was === w.text;
@@ -119,6 +127,7 @@ const Editor = (() => {
   click("putBack", () => send({ type: "restore", ...forItem() }));
   click("earlier", () => send({ type: "shift", by: -.05, ...forItem() }));
   click("later", () => send({ type: "shift", by: .05, ...forItem() }));
+  click("cutWord", () => Cut.words(item, item));
   click("hear", () => Timeline.playOnly(item));
   click("split", () => send({ type: "split", ...forItem() }));
   click("moveUp", () => send({ type: "move", to: "previous", ...forItem() }));
@@ -147,9 +156,18 @@ const Editor = (() => {
       $(id).disabled = !project[id];
       $(id).title = project[id] ? `${id === "undo" ? "Undo" : "Redo"}: ${project[id]}` : "";
     }
-    $("fixed").hidden = !project.manual;
+    $("fixed").hidden = !project.manual || $("speech").value !== "spoken";
+    $("cutNote").hidden = !project.audio;
+    const steps = project.history || [];
+    $("historyBox").hidden = !steps.length; $("historyCount").textContent = `(${steps.length})`;
+    $("history").replaceChildren(...steps.slice(-100).reverse().map(step => {
+      const li = document.createElement("li"), what = document.createElement("span"), when = document.createElement("time");
+      what.textContent = step.label; if (step.audio) li.className = "audio";
+      when.textContent = step.when ? new Date(step.when * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+      li.append(what, when); return li;
+    }));
   }
-  return { attach, park, send, state };
+  return { attach, park, send, state, seconds };
 })();
 Timeline.onselect = Editor.attach;
 

@@ -94,7 +94,33 @@
             <input id="zoom" type="range" min="0" max="100" value="0" aria-label="Zoom">
             <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
           </span>
+          <button id="choose" type="button" aria-pressed="false" title="Then drag over the waveform, or click a first and a last word">Select audio</button>
+          <label id="listenBox" hidden>Listen to <select id="listen"><option value="edited">Edited</option><option value="original">Original</option></select></label>
           <label class="follow"><input id="follow" type="checkbox" checked> Follow along</label>
+        </div>
+        <div id="cutBar" class="cutbar" role="group" aria-label="Selected audio" hidden>
+          <p id="cutHelp">Drag over the waveform, or click the first and then the last word.</p>
+          <div id="cutTools" hidden>
+            <div class="line">
+              <label class="field time2">From <input id="cutStart" type="text" inputmode="decimal" autocomplete="off"></label>
+              <label class="field time2">To <input id="cutEnd" type="text" inputmode="decimal" autocomplete="off"></label>
+              <span id="cutSize" role="status"></span>
+              <button id="cutPlay" type="button">Play selection</button>
+              <button id="cutClear" type="button">Clear</button>
+            </div>
+            <div class="line" id="cutActions">
+              <button id="cutDelete" type="button">Delete selection</button>
+              <button id="cutBefore" type="button" title="Remove everything before the selection">Trim before selection</button>
+              <button id="cutAfter" type="button" title="Remove everything after the selection">Trim after selection</button>
+            </div>
+            <div id="cutAsk" class="ask" hidden>
+              <p id="cutText"></p>
+              <div class="line"><button id="cutHear" type="button">Hear the result</button>
+              <button id="cutApply" type="button" class="primary">Apply</button>
+              <button id="cutCancel" type="button">Cancel</button></div>
+            </div>
+          </div>
+          <p id="cutError" class="error" role="alert" hidden></p>
         </div>
         <div class="editbar">
           <p id="picked" class="picked"></p>
@@ -132,6 +158,7 @@
         </div>
         <p id="fixed" class="fixed" hidden>You arranged captions by hand, so they stay where you put them. Caption size now only changes how text wraps.
           <button id="regroup" type="button">Arrange all captions again</button></p>
+        <p id="cutNote" class="fixed" hidden>These captions fit the edited audio, not the original file.</p>
         <p id="outdated" class="warning" hidden></p>
         <button id="remake" type="button" class="remake" hidden>Remake English captions</button>
         <div id="englishPanel" class="panel" hidden>
@@ -178,16 +205,23 @@
           <span class="timing">dashed</span> not sure of the timing
           <span class="sound">dotted</span> spelled by sound
           <span class="edited">blue bar</span> corrected by you
+          <span class="clipped">struck</span> partly cut
           <span class="hint">Click a word to play from there and edit it. Space plays and pauses.</span></p>
         </div>
         <ol id="captions"></ol>
+        <details id="historyBox" class="panel history" hidden>
+          <summary>Edit history <span id="historyCount"></span></summary>
+          <p>Newest first. Undo takes back the top one. Your original recording is always kept.</p>
+          <ol id="history" class="plain"></ol>
+        </details>
         <div id="editorHome">
           <div id="editor" class="editor" role="group" aria-label="Edit word and caption" hidden>
             <div class="line">
               <label class="field grow">Word <input id="editText" type="text" maxlength="200" autocomplete="off"></label>
               <button id="asIs" type="button">It is right</button>
               <button id="putBack" type="button">Put back original</button>
-              <button id="deleteWord" type="button">Delete word</button>
+              <button id="deleteWord" type="button" title="Takes the word out of the captions. The audio stays.">Delete word</button>
+              <button id="cutWord" type="button">Select its audio</button>
             </div>
             <p id="editNote" class="note"></p>
             <button id="remember" type="button">Add this correction to My words</button>
@@ -227,5 +261,6 @@
 <script src="timeline.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
+<script src="cut.js"></script>
 </body>
 </html>

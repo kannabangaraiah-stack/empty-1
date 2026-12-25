@@ -106,6 +106,11 @@ function poll() {
   }, 700);
 }
 
+function showFacts() {
+  const job = current;
+  $("facts").textContent = [job.duration !== null && (job.audio ? `${clock(job.audio.length)} (${clock(job.duration)} before cuts)` : clock(job.duration)),
+    size(job.size), job.status === "done" && job.seconds_taken && `transcribed in ${clock(job.seconds_taken)}`].filter(Boolean).join("  ·  ");
+}
 function render() {
   const job = current;
   $("empty").hidden = !!job; $("current").hidden = !job;
@@ -114,8 +119,7 @@ function render() {
   const busy = BUSY.includes(job.status);
   $("start").disabled = busy;
   $("name").textContent = job.name;
-  $("facts").textContent = [job.duration !== null && clock(job.duration), size(job.size),
-    job.status === "done" && job.seconds_taken && `transcribed in ${clock(job.seconds_taken)}`].filter(Boolean).join("  ·  ");
+  showFacts();
   $("status").hidden = !busy;
   if (busy) {
     const percent = Math.floor(job.progress * 100) + "%";
@@ -138,6 +142,7 @@ function render() {
   }));
   Timeline.open(job.duration === null ? null : job).catch(e => say("error", e.message));
   $("result").hidden = $("download").hidden = job.status !== "done";
+  Cut.allow(job.status === "done");
   if (busy) shown = "";
   $("removeScript").hidden = !job.has_script && !job.has_edits;
   if (job.status === "done" && shown !== job.id) {
@@ -169,7 +174,7 @@ async function showCaptions() {
   if (current?.id !== id || english !== ($("speech").value === "english")) return;
   say("outdated", data.outdated && "You changed the words after making these English captions. Remake them to include the changes.");
   $("remake").hidden = !data.outdated;
-  if (!english) project = data;
+  if (english) { project = data; Editor.state(); }
   spliceCaptions({ ...data, at: 0, removed: rows.length });
   Words.suggest();
 }
@@ -183,7 +188,7 @@ function spliceCaptions({ at, removed, captions, ...state }) {
     const part = document.createDocumentFragment();
     part.append(...fresh.slice(i, i + 500).map(r => r.li)); list.insertBefore(part, before);
   }
-  if (state.version) { project = state; Editor.state(); Words.suggest(); }
+  if (state.version && $("speech").value === "spoken") { project = state; Editor.state(); Words.suggest(); }
   relink();
   if ($("scriptBox").open) fillScript();
 }
@@ -227,9 +232,10 @@ function wordButton(w, line) {
   if (b.title) b.setAttribute("aria-label", `${w.display}. ${b.title}`);
   // timed: false means only the sentence has real times, so the word itself is never lit up.
   const item = { b, w, id: w.id, caption: line, text: w.display, timed: w.start !== null, start: w.start ?? line.start,
-    end: w.end ?? line.end, doubtful: !timed, check: w.unsure || !timed };
-  b.onclick = () => { Timeline.select(item); Timeline.playFrom(item.start); };
-  b.ondblclick = () => { $("editText").focus(); $("editText").select(); };
+    end: w.end ?? line.end, doubtful: !timed, check: w.unsure || !timed || !!w.clipped };
+  if (w.clipped) { b.classList.add("clipped"); notes.push("Part of this word was cut from the audio"); b.title = notes.join(". "); b.setAttribute("aria-label", `${w.display}. ${b.title}`); }
+  b.onclick = e => { if (Cut.pick(item, e.shiftKey)) return; Timeline.select(item); Timeline.playFrom(item.start); };
+  b.ondblclick = () => { if (Cut.choosing) return; $("editText").focus(); $("editText").select(); };
   return item;
 }
 $("next").onclick = () => {

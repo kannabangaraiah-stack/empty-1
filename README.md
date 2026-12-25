@@ -30,7 +30,11 @@ The first start needs the internet to install its parts. FFmpeg is included.
 5. Click a word to correct it. The panel under its caption changes the word, its time, or the
    caption: split, join, or move a word up or down. Every change is saved at once and can be
    undone, also after you close the app. Corrected words get a blue bar.
-6. Choose how Hindi is written, then press **Download SRT**.
+6. To remove audio, press **Select audio**, then drag over the waveform or click the first and
+   last word. **Delete selection**, **Trim before** and **Trim after** ask first and let you
+   hear the result. The gap closes and later captions move along. Your original stays
+   untouched, and **Listen to: Original** plays it with the removed parts in red.
+7. Choose how Hindi is written, then press **Download SRT**.
 
 **My words:** a list of names, places, brands and spellings. It guides the speech model, and the
 app suggests changes where it may have misheard one. It never changes a word by itself.

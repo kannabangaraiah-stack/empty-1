@@ -76,3 +76,51 @@ def make_peaks(path: Path, target: Path) -> None:
 
 def to_float(samples) -> np.ndarray:
     return np.asarray(samples, dtype=np.float32) / 32768.0
+
+
+BLEND = SAMPLE_RATE // 200  # 5 thousandths of a second on each side of a cut
+
+
+def render(original: Path, clips, target: Path) -> None:
+    """The edited sound. Joins are blended over 10 ms with sound from INSIDE the removed part,
+    so the length is exactly that of the clips and nothing that was kept gets shorter."""
+    sound = open_audio(original)
+
+    def take(first, last):
+        inside = np.asarray(sound[max(first, 0):max(min(last, len(sound)), 0)], dtype=np.float32)
+        return np.pad(inside, (max(-first, 0), max(last - max(first, 0) - len(inside), 0)))
+
+    def half(clip):
+        return min(BLEND, (clip[1] - clip[0]) // 2)
+
+    temporary = target.with_suffix(".tmp")
+    with wave.open(str(temporary), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(SAMPLE_RATE)
+        out.setnframes(sum(e - s for s, e in clips))
+
+        def write(samples):
+            out.writeframesraw(np.asarray(samples).round().astype("<i2").tobytes())
+
+        skip = 0  # already written as part of the join before
+        for n, (s, e) in enumerate(clips):
+            following = clips[n + 1] if n + 1 < len(clips) else None
+            h = min(half((s, e)), half(following)) if following else 0
+            at, until = s + skip, e - h
+            if n == 0 and s > 0:  # starts in the middle of the recording
+                f = half((s, e))
+                write(take(s, s + f) * np.linspace(0, 1, f, dtype=np.float32))
+                at = s + f
+            f = half((s, e)) if not following and e < len(sound) and e - at >= BLEND else 0
+            while at < until - f:
+                step = min(until - f, at + (1 << 20))
+                out.writeframesraw(np.asarray(sound[at:step]).astype("<i2").tobytes())
+                at = step
+            if f:
+                write(take(until - f, until) * np.linspace(1, 0, f, dtype=np.float32))
+            if h:
+                ramp = np.linspace(0, 1, 2 * h, dtype=np.float32)
+                write(take(e - h, e + h) * (1 - ramp) + take(following[0] - h, following[0] + h) * ramp)
+            skip = h
+    temporary.replace(target)

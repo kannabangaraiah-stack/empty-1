@@ -343,3 +343,58 @@ def test_words_list_guides_but_never_replaces(client, tmp_path):
     s = client.get(url + "/suggestions?mode=original").json()["suggestions"][0]
     done = op(client, url, now["version"], "replace", "mode=original", items=[{"ids": s["ids"], "text": s["text"]}]).json()
     assert done["captions"][0]["lines"] == ["आज stocks"]
+
+
+def samples(client, url):
+    return np.frombuffer(client.get(url).content[44:], np.int16).astype(int)
+
+
+def test_cutting_sound(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    source = (jobs_module.DATA_DIR / job["id"] / "source.wav").read_bytes()
+    before = samples(client, url + "/audio")
+    version = client.get(url + "/captions").json()["version"]
+    done = op(client, url, version, "cut", "mode=original", start=1.0, end=1.5).json()
+    after = samples(client, f"{url}/audio?v={done['audio']['v']}")
+    assert len(after) == len(before) - 8000 and done["audio"]["length"] == len(after) / 16000
+    assert (after[:16000 - 80] == before[:16000 - 80]).all()          # untouched up to the join
+    assert (after[16000 + 80:] == before[24000 + 80:]).all()          # and after it
+    jump = np.abs(np.diff(after[15900:16100])).max()
+    assert jump <= np.abs(np.diff(before)).max() + 2                  # no click
+    assert abs(len(client.get(url + "/peaks").content) - len(after) / 160) <= 1
+    assert (samples(client, url + "/audio?original=1") == before).all()
+    assert (jobs_module.DATA_DIR / job["id"] / "source.wav").read_bytes() == source
+    with TestClient(create_app(jobs_module.Jobs(lambda m: FakeEngine()))) as reopened:
+        assert (samples(reopened, url + "/audio") == after).all()
+        back = op(reopened, url, done["version"], "undo").json()
+        assert back["audio"] is None and (samples(reopened, url + "/audio") == before).all()
+        again = op(reopened, url, back["version"], "redo").json()
+        assert (samples(reopened, url + "/audio") == after).all()
+        # trimming fades over 5 ms only, so nothing clicks at the new start
+        trim = op(reopened, url, again["version"], "cut", start=0, end=.3, how="before").json()
+        cut = samples(reopened, url + "/audio")
+        assert abs(cut[0]) < 50 and (cut[80:10000] == after[4880:14800]).all() and trim["audio"]["length"] == 2.2
+
+
+def test_failed_cut_changes_nothing(client, tmp_path, monkeypatch):
+    url, job = finished(client, tmp_path)
+    now = client.get(url + "/captions").json()
+
+    def full(*_):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(media, "render", full)
+    assert "nothing was changed" in op(client, url, now["version"], "cut", start=.1, end=.5).json()["detail"]
+    assert client.get(url + "/captions").json() == now
+
+
+def test_script_matching_after_a_cut_uses_the_edited_sound(client, tmp_path, monkeypatch):
+    url, job = finished(client, tmp_path)
+    version = client.get(url + "/captions").json()["version"]
+    op(client, url, version, "cut", start=.1, end=.5)  # takes out "आज"
+    heard = []
+    monkeypatch.setattr(FakeEngine, "align", lambda self, audio, language, words: heard.append(len(audio))
+                        or [RawWord(w, .1, .6, .9) for w in words])
+    client.post(url + "/script", json={"text": "stock"})
+    done = wait(client, job, "done")
+    assert not done["error"] and heard[0] <= 2.6 * 16000 and done["audio"]
+    assert client.get(url + "/captions?mode=original").json()["captions"][0]["lines"] == ["stock"]

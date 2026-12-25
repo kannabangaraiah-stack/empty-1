@@ -10,7 +10,7 @@ import time
 from functools import lru_cache
 from itertools import groupby
 
-from . import captions, script
+from . import captions, cuts, script
 from .align import similar, sound
 
 # Below this the word is marked for checking. The model is overconfident in Hindi. Measured
@@ -26,7 +26,7 @@ class EditError(Exception):
     pass
 
 
-def from_transcript(transcript, version):
+def from_transcript(transcript, version, clips=None):
     words = []
     for n, s in enumerate(transcript["segments"]):
         missing = any(w["start"] is None for w in s["words"])
@@ -34,7 +34,7 @@ def from_transcript(transcript, version):
             words.append({"id": len(words), **w, "language": s["language"], "seg": n,
                           **({"within": [s["start"], s["end"]]} if missing else {})})
     return {"version": version, "words": words, "groups": [], "manual": False, "basis": None,
-            "next_id": len(words), "ignored": [], "undo": [], "redo": []}
+            "clips": clips, "next_id": len(words), "ignored": [], "undo": [], "redo": []}
 
 
 # ---------------------------------------------------------------- showing
@@ -71,6 +71,14 @@ def _decorate(word, mode, english):
     return {**word, "display": text, "change": change, "unsure": unsure, "edited": marks}
 
 
+def _inside(shown_captions, clips):
+    """No caption may last longer than the sound."""
+    if clips and shown_captions:
+        last = shown_captions[-1]
+        last["end"] = min(last["end"], max(cuts.length(clips), last["start"]))
+    return shown_captions
+
+
 def basis(options):
     rules, mode, english = options
     return [rules.line_chars, rules.lines, rules.max_seconds, rules.pause, mode, english]
@@ -82,8 +90,9 @@ def view(doc, options):
     words = [_decorate(w, mode, english) for w in doc["words"]]
     if doc["groups"] and (doc["manual"] or doc["basis"] == basis(options)):
         by_id = {w["id"]: w for w in words}
-        return captions.arrange([(g, [by_id[i] for i in g["ids"]]) for g in doc["groups"]], rules)
-    return captions.group(_segments(words), rules)
+        return _inside(captions.arrange(
+            [(g, [by_id[i] for i in g["ids"]]) for g in doc["groups"]], rules), doc["clips"])
+    return _inside(captions.group(_segments(words), rules), doc["clips"])
 
 
 def _segments(words):
@@ -113,12 +122,26 @@ def _swap(items, at, out, put):
     return items[:at] + put + items[at + len(out):]
 
 
-def commit(doc, label, **changes):
-    """A new version of the project, with the way back stored."""
-    new = {**doc, **changes}
-    step = {"label": label, "words": difference(doc["words"], new["words"]),
-            "groups": difference(doc["groups"], new["groups"]),
-            "meta": [[doc["manual"], doc["basis"]], [new["manual"], new["basis"]]]}
+def _ripple(items, first, by):
+    return items[:first] + [cuts.shift(x, by) for x in items[first:]]
+
+
+def commit(doc, label, ripple=None, **changes):
+    """A new version of the project, with the way back stored.
+    ripple: (first word, seconds): everything from there on moved, stored as just that."""
+    new, moved = {**doc, **changes}, None
+    old_words, old_groups = doc["words"], doc["groups"]
+    if ripple:
+        first, by = ripple
+        ids = {w["id"] for w in doc["words"][first:]}
+        group = next((i for i, g in enumerate(doc["groups"]) if g["ids"][0] in ids),
+                     len(doc["groups"]))
+        moved = [first, group, by]
+        old_words, old_groups = _ripple(old_words, first, by), _ripple(old_groups, group, by)
+    step = {"label": label, "when": time.time(), "audio": doc["clips"] != new["clips"],
+            "ripple": moved, "words": difference(old_words, new["words"]),
+            "groups": difference(old_groups, new["groups"]),
+            "meta": [[d["manual"], d["basis"], d["clips"]] for d in (doc, new)]}
     new.update(version=str(time.time_ns()), redo=[], undo=[*doc["undo"], step][-HISTORY:])
     return new
 
@@ -130,11 +153,22 @@ def travel(doc, back):
     step = doc[source][-1]
     new = {**doc, "version": str(time.time_ns()), source: doc[source][:-1],
            target: [*doc[target], step]}
-    for name in ("words", "groups"):
+    first_word, first_group, by = step.get("ripple") or (0, 0, 0)
+    for name, first in (("words", first_word), ("groups", first_group)):
         at, out, put = step[name]
-        new[name] = _swap(doc[name], at, *((put, out) if back else (out, put)))
-    new["manual"], new["basis"] = step["meta"][0 if back else 1]
+        if back:
+            new[name] = _swap(doc[name], at, put, out)
+            new[name] = _ripple(new[name], first, -by) if by else new[name]
+        else:
+            new[name] = _swap(_ripple(doc[name], first, by) if by else doc[name], at, out, put)
+    new["manual"], new["basis"], *clips = step["meta"][0 if back else 1]
+    if clips:
+        new["clips"] = clips[0]
     return new
+
+
+def clock(t):
+    return f"{int(t // 60)}:{int(t * 100) % 6000 / 100:05.2f}"
 
 
 def replace_all(doc, transcript, label):
@@ -156,15 +190,18 @@ class Editor:
         # Fixing the captions as they look now stops other lines from moving during an edit.
         self.groups = list(kept) or [{"ids": [w["id"] for w in c["words"]]} for c in self.now]
         self.manual, self.next_id = doc["manual"], doc["next_id"]
+        self.clips, self.ripple = doc["clips"], None
+        if self.clips:
+            self.duration = cuts.length(self.clips)
 
     def run(self, op):
         label = getattr(self, "do_" + op["type"])(op)
         groups = [g for g in self.groups if g["ids"]]
-        if self.words == self.doc["words"] and label != "Arrange captions again" \
+        if self.clips == self.doc["clips"] and self.words == self.doc["words"] and label != "Arrange captions again" \
                 and [g["ids"] for g in groups] == [[w["id"] for w in c["words"]] for c in self.now] \
                 and op["type"] != "bounds":
             return self.doc  # nothing really changed
-        return commit(self.doc, label, words=self.words, groups=groups, manual=self.manual,
+        return commit(self.doc, label, self.ripple, clips=self.clips, words=self.words, groups=groups, manual=self.manual,
                       basis=basis(self.options) if groups else None, next_id=self.next_id)
 
     # ---- finding
@@ -202,7 +239,7 @@ class Editor:
 
     @staticmethod
     def _written(word, text, mode):
-        new = {k: v for k, v in word.items() if k != "spell"}
+        new = {k: v for k, v in word.items() if k not in ("spell", "clipped")}
         roman_of_hindi = (mode == "roman" and script.DEVANAGARI.search(word["text"])
                           and not script.DEVANAGARI.search(text))
         if roman_of_hindi and similar(sound(text), sound(word["text"])) >= SAME_SOUND:
@@ -217,7 +254,7 @@ class Editor:
 
     def do_check(self, op):
         i = self.at(op["id"])
-        self.words[i] = {**self.words[i], "checked": True}
+        self.words[i] = {k: v for k, v in {**self.words[i], "checked": True}.items() if k != "clipped"}
         return f"Mark {self.words[i]['text']} as right"
 
     def do_delete(self, op):
@@ -412,6 +449,30 @@ class Editor:
         self.groups[g] = new
         self.manual = True
         return "Change caption time"
+
+    # ---- sound
+    def do_cut(self, op):
+        if op.get("start") is None or op.get("end") is None:
+            raise EditError("Select a part of the audio first.")
+        a, b = max(0, round(op["start"], 3)), round(op["end"], 3)
+        if b >= self.duration - .0015:
+            b = self.duration
+        if b - a < .01:
+            raise EditError("This selection is too short to remove.")
+        if self.duration - (b - a) < .1:
+            raise EditError("This would remove the whole recording.")
+        first = len(self.words)
+        while first and (self.words[first - 1]["within"][0] if self.words[first - 1]["start"] is None
+                         else self.words[first - 1]["start"]) >= b:
+            first -= 1
+        self.ripple = (first, round(a - b, 3)) if first < len(self.words) else None
+        self.words = [w for w in (cuts.cut_word(w, a, b) for w in self.words) if w]
+        left = {w["id"] for w in self.words}
+        self.groups = [{**cuts.cut_group(g, a, b), "ids": [i for i in g["ids"] if i in left]}
+                       for g in self.groups]
+        self.clips = cuts.remove(self.clips, a, b)
+        what = {"before": "Trim before", "after": "Trim after"}.get(op.get("how"), "Delete audio")
+        return f"{what}: {clock(a)} to {clock(b)} ({b - a:.2f} s)"
 
     def do_regroup(self, op):
         self.groups, self.manual = [], False

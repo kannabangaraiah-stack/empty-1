@@ -2,7 +2,8 @@
 
 data/<id>/
   source.*          your original file, never changed
-  audio.wav         the sound everything is timed against: transcribed and played
+  audio.wav         the whole recording, prepared for the model and the player, never changed
+  edited-*.wav      the sound without the parts you cut, made again whenever cuts change
   peaks.bin         outline for the waveform
   transcript.json   raw words and timings exactly as recognised, never changed
   script.json       your own text matched to the audio, if you added it
@@ -10,6 +11,7 @@ data/<id>/
   english.json      English captions, if you made them
   job.json          name, status and settings
 """
+import hashlib
 import json
 import logging
 import queue
@@ -19,7 +21,7 @@ import threading
 import time
 import uuid
 
-from . import align, edit, engines, media, models, transcribe
+from . import align, cuts, edit, engines, media, models, transcribe
 from .config import DATA_DIR
 
 BUSY = ("importing", "queued", "downloading", "loading", "transcribing", "matching")
@@ -91,6 +93,7 @@ class Jobs:
                 if doc is None and path.exists():
                     doc = edit.from_transcript(self.read(job, name), str(path.stat().st_mtime_ns))
             if doc:
+                doc["clips"] = doc.get("clips") or cuts.whole(job["duration"])
                 self._open = (job["id"], doc)
             return doc
 
@@ -104,8 +107,46 @@ class Jobs:
                 return doc, None
             new = edit.apply(doc, op, options, job["duration"])
             if new is not doc:
+                if new["clips"] != doc["clips"]:
+                    self._make_sound(job, new["clips"])
                 self._save_project(job, new)
             return doc, new
+
+    # ---- edited sound
+    def _make_sound(self, job, clips):
+        """Sets job["audio"], which is None as long as nothing is cut."""
+        if clips == cuts.whole(job["duration"]):
+            return self.update(job, audio=None)
+        audio = {"v": hashlib.sha1(json.dumps(clips).encode()).hexdigest()[:12],
+                 "length": cuts.length(clips), "clips": cuts.seconds(clips)}
+        try:
+            self._render(job, audio["v"], clips)
+        except OSError:
+            raise edit.EditError("The edited audio could not be saved, so nothing was changed. "
+                                 "Your disk may be full.")
+        self.update(job, audio=audio)
+
+    def _render(self, job, version, clips):
+        folder = self.folder(job["id"])
+        path = folder / f"edited-{version}.wav"
+        if not path.exists():
+            media.render(folder / "audio.wav", clips, path)
+            media.make_peaks(path, path.with_suffix(".bin"))
+        for old in sorted(folder.glob("edited-*.wav"), key=lambda p: p.stat().st_mtime)[:-2]:
+            if old != path:  # the last ones stay, for a quick undo
+                try:
+                    old.unlink()
+                    old.with_suffix(".bin").unlink(missing_ok=True)
+                except OSError:
+                    pass  # still open in the browser; next time
+        return path
+
+    def sound(self, job, original=False):
+        """The file to play: the edited sound when there are cuts."""
+        if original or not job.get("audio"):
+            return self.folder(job["id"]) / "audio.wav"
+        with self._lock:
+            return self._render(job, job["audio"]["v"], self.project(job)["clips"])
 
     def _save_project(self, job, doc):
         _write_json(self.folder(job["id"]) / "edits.json", doc)
@@ -120,7 +161,10 @@ class Jobs:
             self._open = None
             if old is None:
                 return []
-            self._save_project(job, edit.replace_all(old, self.read(job, name), label))
+            text = self.read(job, name)
+            if old.get("clips") and name == "transcript":  # made from the whole recording
+                text = cuts.cut_transcript(text, old["clips"], cuts.whole(job["duration"])[0][1])
+            self._save_project(job, edit.replace_all(old, text, label))
             return ["Your earlier edits were replaced. Press Undo to bring them back."]
 
     def drop_script(self, job):
@@ -131,8 +175,8 @@ class Jobs:
             self.update(job, warnings=self._new_text(job, "transcript", "Go back to the recognised text"))
             return True
 
-    def save_english(self, job, items, source):
-        _write_json(self.folder(job["id"]) / "english.json", {"items": items, "source": source})
+    def save_english(self, job, items, source, clips):
+        self.write(job, "english", {"items": items, "source": source, "clips": clips})
         self.update(job, has_english=True)
 
     def forget(self, job, *names):
@@ -228,8 +272,11 @@ class Jobs:
         self.update(job, status="done" if finished else "ready", error=error, progress=0)
 
     def _match(self, job, cancelled):
-        audio = media.open_audio(self.folder(job["id"]) / "audio.wav")
-        transcript = self.read(job, "transcript")
+        audio = media.open_audio(self.sound(job))
+        transcript, clips = self.read(job, "transcript"), self.project(job)["clips"]
+        whole = cuts.whole(job["duration"])
+        if clips != whole:
+            transcript = cuts.cut_transcript(transcript, clips, whole[0][1])
         segments, notes = align.run(self._engine, audio, job["script_text"], transcript,
                                     lambda fraction: job.update(progress=fraction), cancelled)
         if cancelled.is_set():
