@@ -199,9 +199,15 @@ class Jobs:
                     pass  # still open in the browser; next time
         return path
 
-    def sound(self, job, original=False):
-        """The file to play: the edited sound when there are cuts."""
+    def sound(self, job, original=False, version=None):
+        """The file to play: the edited sound when there are cuts. With a version: exactly that
+        one or nothing, because the browser remembers what it got for an address."""
         with self._lock:
+            if version == "whole":
+                original = True
+            elif version and not original and version != (job.get("audio") or {}).get("v"):
+                known = re.fullmatch(r"[0-9a-f]{12}", version)
+                return self.folder(job["id"]) / f"edited-{version if known else 'none'}.wav"
             project = self.project(job) if job.get("has_edits") and not original else None
             if not project or not job.get("audio"):
                 return self.folder(job["id"]) / "audio.wav"

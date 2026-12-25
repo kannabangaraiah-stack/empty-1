@@ -250,3 +250,17 @@ def test_a_second_start_finds_the_running_copy(tmp_path, monkeypatch):
     finally:
         server.should_exit = True
         thread.join()
+
+
+def test_an_address_always_gives_the_same_sound(client, tmp_path):
+    """The browser keeps sounds by address, so a late request must not get a newer sound."""
+    url, job = finished(client, tmp_path)
+    version = client.get(url + "/captions").json()["version"]
+    cut = op(client, url, version, "cut", start=.1, end=.5).json()
+    sound = f"/audio?v={cut['audio']['v']}"
+    assert len(samples(client, url + sound)) == 2.6 * 16000
+    op(client, url, cut["version"], "undo")
+    assert len(samples(client, url + sound)) == 2.6 * 16000
+    assert len(samples(client, url + "/audio?v=whole")) == 3 * 16000
+    assert client.get(url + "/audio?v=000000000000").status_code == 404
+    assert client.get(url + "/peaks?v=../job").status_code == 404
