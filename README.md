@@ -27,7 +27,13 @@ The first start needs the internet to install its parts. FFmpeg is included.
 4. Click any word to play from there. The waveform, the clock and the highlighted word always
    show the same moment. Drag the waveform to move, use **+** and **-** to zoom, and press
    Space to play or pause.
-5. Choose how Hindi is written, then press **Download SRT**.
+5. Click a word to correct it. The panel under its caption changes the word, its time, or the
+   caption: split, join, or move a word up or down. Every change is saved at once and can be
+   undone, also after you close the app. Corrected words get a blue bar.
+6. Choose how Hindi is written, then press **Download SRT**.
+
+**My words:** a list of names, places, brands and spellings. It guides the speech model, and the
+app suggests changes where it may have misheard one. It never changes a word by itself.
 
 **English captions:** set **Captions** to **English**, then either
 

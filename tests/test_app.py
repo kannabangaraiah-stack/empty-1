@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from captioner import jobs as jobs_module
-from captioner import media, models, transcribe, translate
+from captioner import media, models, transcribe, translate, vocabulary
 from captioner.engines import Engine, RawSegment, RawWord
 from captioner.media import ffmpeg_path
 from captioner.server import create_app
@@ -36,6 +36,7 @@ class FakeEngine(Engine):
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs_module, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(translate, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(vocabulary, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(models, "is_downloaded", lambda m: m == "small")
     monkeypatch.setattr(transcribe, "find_speech", lambda a: [(0, len(a))])
     FakeEngine.hold = None
@@ -278,3 +279,67 @@ def test_files_from_the_first_version_still_open(client, tmp_path):
     jobs_module.Jobs(lambda m: FakeEngine())
     assert client.get(f"/api/files/{job['id']}/audio").status_code == 200
     assert client.get(f"/api/files/{job['id']}/peaks").status_code == 200
+
+
+def op(client, url, version, type, view="", **more):
+    return client.post(f"{url}/edit?{view}", json={"version": version, "op": {"type": type, **more}})
+
+
+def test_edits_are_saved_and_come_back(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    raw = (jobs_module.DATA_DIR / job["id"] / "transcript.json").read_bytes()
+    first = client.get(url + "/captions?mode=devanagari").json()
+    changed = op(client, url, first["version"], "text", "mode=devanagari", id=1, text="market").json()
+    assert changed["captions"][0]["lines"] == ["आज market"] and changed["undo"] and not changed["redo"]
+    assert op(client, url, first["version"], "delete", id=0).status_code == 409  # an old window
+    assert op(client, url, changed["version"], "split", id=0).status_code == 422
+    split = op(client, url, changed["version"], "split", "mode=devanagari", id=1).json()
+    with TestClient(create_app(jobs_module.Jobs(lambda m: FakeEngine()))) as reopened:
+        now = reopened.get(url + "/captions?mode=devanagari").json()
+        assert [c["lines"] for c in now["captions"]] == [["आज"], ["market"]]
+        assert now["version"] == split["version"]
+        assert "market" in reopened.get(url + "/srt").text
+        for _ in range(2):
+            now = op(reopened, url, now["version"], "undo", "mode=devanagari").json()
+        assert reopened.get(url + "/captions?mode=devanagari").json()["captions"] == first["captions"]
+        assert now["undo"] is None and now["redo"]
+    assert (jobs_module.DATA_DIR / job["id"] / "transcript.json").read_bytes() == raw
+
+
+def test_replaced_edits_can_be_brought_back(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    version = client.get(url + "/captions").json()["version"]
+    op(client, url, version, "text", id=1, text="market")
+    client.post(url + "/script", json={"text": "आज stock today"})
+    assert "Undo" in wait(client, job, "done")["warnings"][0]
+    now = client.get(url + "/captions?mode=original").json()
+    assert now["captions"][0]["lines"] == ["आज stock today"]
+    back = op(client, url, now["version"], "undo", "mode=original").json()
+    assert back["captions"][0]["lines"] == ["आज market"]
+    begin(client, job)
+    wait(client, job, "done")
+    now = client.get(url + "/captions?mode=original").json()
+    assert now["captions"][0]["lines"] == ["आज stock"]
+    assert op(client, url, now["version"], "undo", "mode=original").json()["captions"][0]["lines"] == ["आज market"]
+
+
+def test_english_says_when_it_is_out_of_date(client, tmp_path):
+    url, job = finished(client, tmp_path)
+    client.get(url + "/translation-message")
+    client.post(url + "/english", json={"text": "1. Stocks today"})
+    assert not client.get(url + "/captions?speech=english").json()["outdated"]
+    version = client.get(url + "/captions").json()["version"]
+    op(client, url, version, "text", id=1, text="market")
+    assert client.get(url + "/captions?speech=english").json()["outdated"]
+
+
+def test_words_list_guides_but_never_replaces(client, tmp_path):
+    body = [{"kind": "misheard", "text": "stocks", "heard": ["stock"]}]
+    assert client.put("/api/vocabulary", json=body).json()["entries"] == body
+    url, job = finished(client, tmp_path)
+    assert client.get(url).json()["settings"]["vocabulary"] == "stocks"
+    now = client.get(url + "/captions?mode=original").json()
+    assert now["captions"][0]["lines"] == ["आज stock"]
+    s = client.get(url + "/suggestions?mode=original").json()["suggestions"][0]
+    done = op(client, url, now["version"], "replace", "mode=original", items=[{"ids": s["ids"], "text": s["text"]}]).json()
+    assert done["captions"][0]["lines"] == ["आज stocks"]

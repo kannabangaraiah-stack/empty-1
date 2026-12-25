@@ -1,5 +1,5 @@
-:root{--ink:#1d2327;--soft:#5c666d;--line:#d9dee1;--page:#f4f6f7;--card:#fff;--accent:#0b6b5d;--on:#fff;--warn:#8a4b00;--warnbg:#fff4e0;--bad:#a3231b;--badbg:#fdeceA;--play:#d5efe9;--now:#eef7f5}
-@media(prefers-color-scheme:dark){:root{--ink:#e8ecee;--soft:#a2adb3;--line:#374147;--page:#14191c;--card:#1d2428;--accent:#5cc9b4;--on:#0b211d;--warn:#f0b768;--warnbg:#33291a;--bad:#ff9d94;--badbg:#3a201e;--play:#23483f;--now:#1c302c}}
+:root{--ink:#1d2327;--soft:#5c666d;--line:#d9dee1;--page:#f4f6f7;--card:#fff;--accent:#0b6b5d;--on:#fff;--warn:#8a4b00;--warnbg:#fff4e0;--bad:#a3231b;--badbg:#fdeceA;--play:#d5efe9;--now:#eef7f5;--mine:#1f6fd6}
+@media(prefers-color-scheme:dark){:root{--ink:#e8ecee;--soft:#a2adb3;--line:#374147;--page:#14191c;--card:#1d2428;--accent:#5cc9b4;--on:#0b211d;--warn:#f0b768;--warnbg:#33291a;--bad:#ff9d94;--badbg:#3a201e;--play:#23483f;--now:#1c302c;--mine:#6fb0ff}}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI","Noto Sans","Noto Sans Devanagari","Nirmala UI",sans-serif}
 header{padding:18px 24px;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap;border-bottom:1px solid var(--line);background:var(--card)}
@@ -12,7 +12,7 @@ main{display:grid;grid-template-columns:320px minmax(0,1fr);gap:24px;padding:24p
 form{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}fieldset{border:0;padding:0;margin:0;display:grid;gap:6px}legend,.field{font-weight:600;padding:0}
 fieldset label{font-weight:400;margin-top:2px}legend{margin-bottom:4px}
 .field{display:grid;gap:4px}.field small,.optional{font-weight:400;font-size:13px}
-select,textarea,input[type=number]{font:inherit;font-weight:400;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%;min-width:0}
+select,textarea,input[type=number],input[type=text]{font:inherit;font-weight:400;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;width:100%;min-width:0}
 input{accent-color:var(--accent)}
 button{font:inherit;padding:8px 14px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit;cursor:pointer}
 button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
@@ -53,4 +53,12 @@ progress{width:100%;height:10px;margin-top:10px;accent-color:var(--accent)}
 .sound{text-decoration:underline dotted var(--soft);text-underline-offset:5px}
 .timing{text-decoration:underline dashed var(--warn);text-underline-offset:5px}
 .unsure{text-decoration:underline wavy var(--bad);text-underline-offset:5px;text-decoration-thickness:1px}
-@media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:14px}.work{padding:16px}.stage{margin-inline:-16px;padding-inline:16px}#captions li{grid-template-columns:1fr;gap:0}}
+.edited{box-shadow:inset 0 -3px 0 var(--mine)}.long{color:var(--warn);background:var(--warnbg);border-radius:4px;padding:0 5px}
+.editbar{display:flex;gap:8px;align-items:center;margin-top:8px}.editbar .picked{flex:1;margin:0;min-width:0}.editbar button{padding:5px 12px}.saved{color:var(--soft);font-size:14px}
+.editor{grid-column:1/-1;display:grid;gap:12px;border:1px solid var(--accent);border-radius:8px;padding:14px;background:var(--card);font-size:15px}
+.editor .line{display:flex;flex-wrap:wrap;gap:8px;align-items:end}.editor .grow{flex:1 1 180px}.editor .time2{width:118px}.editor .end{margin-left:auto}
+.editor h4{margin:4px 0 -6px;font-size:15px}#captions .note{font-size:14px;color:var(--soft)}.note:empty{display:none}#remember{justify-self:start}.editor .error{margin:0;font-size:15px!important}
+.fixed{color:var(--soft);margin:0 0 14px}.fixed button{margin-left:6px;color:var(--ink)}.remake{margin:12px 0}
+.plain{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}.plain li{display:flex;gap:8px;align-items:center}.plain span{flex:1;min-width:0;overflow-wrap:anywhere}.plain button{padding:5px 10px}
+.mine{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--card)}.mine summary{font-weight:600}.mine p{font-size:14px;color:var(--soft)}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr);padding:14px}.work{padding:16px}.saved{display:none}.stage{margin-inline:-16px;padding-inline:16px}#captions li{grid-template-columns:1fr;gap:0}}

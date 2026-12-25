@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,20 +11,44 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import captions, models, script, translate
+from . import captions, edit, models, translate, vocabulary
 from .jobs import Jobs
 
 STATIC = Path(__file__).parent / "static"
-# Below this the word is marked for checking. The model is overconfident in Hindi. Measured
-# on test speech, these mark 4-8% of words, and catch about half of English but a fifth of
-# Hindi errors.
-UNSURE_BELOW = {"en": 0.7}
-UNSURE_BELOW_OTHERS = 0.8
 LOCAL_NAMES = {"127.0.0.1", "localhost", "testserver"}
 
 
 class TextRequest(BaseModel):
     text: str = Field(max_length=400_000)
+
+
+class Place(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=20)
+    text: str = Field(min_length=1, max_length=200)
+
+
+class Operation(BaseModel):
+    type: Literal["text", "check", "delete", "insert", "replace", "restore", "time", "shift",
+                  "split", "merge", "move", "bounds", "regroup", "undo", "redo", "ignore"]
+    id: int = -1
+    text: str = Field("", max_length=200)
+    where: Literal["before", "after"] = "after"
+    to: Literal["next", "previous"] = "next"
+    start: float | None = Field(None, allow_inf_nan=False)
+    end: float | None = Field(None, allow_inf_nan=False)
+    by: float = Field(0, ge=-5, le=5)
+    items: list[Place] = Field([], max_length=5000)
+
+
+class EditRequest(BaseModel):
+    version: str
+    op: Operation
+
+
+class Entry(BaseModel):
+    kind: Literal["name", "place", "brand", "misheard", "spelling"]
+    text: str = Field(min_length=1, max_length=80)
+    heard: list[str] = Field([], max_length=20)
 
 
 class StartRequest(BaseModel):
@@ -42,21 +67,9 @@ def view(line_chars: int | None = None, lines: int | None = None,
     return rules, mode, english
 
 
-def build_captions(transcript, options):
-    rules, mode, english = options
-    segments = []
-    for segment in transcript["segments"]:
-        limit = UNSURE_BELOW.get(segment["language"], UNSURE_BELOW_OTHERS)
-        words = []
-        for w in segment["words"]:
-            text, change = script.display(w["text"], mode, english)
-            if "source" in w:  # the user's own words: mark only real differences
-                low = w["doubt"]
-            else:
-                low = w["confidence"] is not None and w["confidence"] < limit
-            words.append({**w, "display": text, "change": change, "unsure": low})
-        segments.append({**segment, "words": words})
-    return captions.group(segments, rules)
+def plain_json(value):
+    """Much quicker than FastAPI's own conversion for hours of words."""
+    return Response(json.dumps(value, ensure_ascii=False), media_type="application/json")
 
 
 def create_app(jobs: Jobs | None = None) -> FastAPI:
@@ -130,6 +143,7 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         if not body.allow_download and not models.is_downloaded(body.model):
             raise HTTPException(409, "This speech model has to be downloaded first.")
         settings = body.model_dump(exclude={"allow_download"})
+        settings["vocabulary"] = vocabulary.hint(body.vocabulary)
         if not request.app.state.jobs.start(job, settings):
             raise HTTPException(409, "This file is already being transcribed.")
         return job
@@ -154,15 +168,31 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         return FileResponse(path, media_type="application/octet-stream")
 
     def load(request, job):
-        transcript = request.app.state.jobs.transcript(job)
-        if transcript is None:
+        project = request.app.state.jobs.project(job)
+        if project is None:
             raise HTTPException(409, "This file has not been transcribed yet.")
-        return transcript
+        return project
+
+    last_view = {}
+
+    def show(job, project, options):
+        """The last view is kept, because every edit is compared with it."""
+        key = (job["id"], project["version"], str(options))
+        if key not in last_view:
+            made = edit.view(project, options)
+            last_view.clear()
+            last_view[key] = made
+        return last_view[key]
+
+    def state(project):
+        return {"version": project["version"], "manual": project["manual"],
+                "undo": project["undo"][-1]["label"] if project["undo"] else None,
+                "redo": project["redo"][-1]["label"] if project["redo"] else None}
 
     def make(request, job, options, speech):
-        transcript = load(request, job)
+        project = load(request, job)
         if speech == "spoken":
-            return build_captions(transcript, options)
+            return show(job, project, options)
         english = request.app.state.jobs.read(job, "english")
         if not english:
             raise HTTPException(409, "There are no English captions yet.")
@@ -172,11 +202,13 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         """Longer lines than on screen, so that whole thoughts are translated. Always grouped
         the same way, so the numbers in a pasted reply still fit."""
         rules = captions.Grouping(line_chars=80, lines=1, max_seconds=6)
-        return build_captions(load(request, job), (rules, "devanagari", True))
+        project = {**load(request, job), "groups": []}
+        return [[c["start"], c["end"], " ".join(c["lines"])]
+                for c in edit.view(project, (rules, "devanagari", True))]
 
     @app.get("/api/files/{job_id}/text")
     def get_text(request: Request, job=Depends(find), options=Depends(view)):
-        lines = build_captions(load(request, job), options)
+        lines = show(job, load(request, job), options)
         return {"text": "\n".join(" ".join(c["lines"]) for c in lines)}
 
     @app.post("/api/files/{job_id}/script")
@@ -188,25 +220,71 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
 
     @app.delete("/api/files/{job_id}/script")
     def remove_script(request: Request, job=Depends(find)):
-        request.app.state.jobs.forget(job, "script", "english")
-        request.app.state.jobs.update(job, warnings=[])
+        if not request.app.state.jobs.drop_script(job):
+            raise HTTPException(409, "Please wait until this file is finished.")
         return job
+
+    @app.post("/api/files/{job_id}/edit")
+    def change(body: EditRequest, request: Request, job=Depends(find), options=Depends(view)):
+        """Returns only the captions that changed."""
+        op = body.op.model_dump()
+        if body.op.type == "replace" and not op["items"]:
+            raise HTTPException(422, "Nothing to change.")
+        try:
+            before, after = request.app.state.jobs.change(job, body.version, op, options)
+        except edit.EditError as e:
+            raise HTTPException(422, str(e))
+        if after is None:
+            raise HTTPException(409, "This file was changed in another window, so the newest "
+                                     "version was loaded. Please try again.")
+        old = show(job, before, options)
+        at, out, put = edit.difference(old, show(job, after, options))
+        return plain_json({**state(after), "at": at, "removed": len(out), "captions": put})
+
+    @app.get("/api/files/{job_id}/suggestions")
+    def suggestions(request: Request, job=Depends(find), options=Depends(view)):
+        entries, project = vocabulary.load(), load(request, job)
+        if not entries:
+            return {"suggestions": []}
+        words = [w for c in show(job, project, options) for w in c["words"]]
+        return {"suggestions": vocabulary.suggest(words, entries, project["ignored"])}
+
+    @app.get("/api/vocabulary")
+    def get_vocabulary():
+        return {"entries": vocabulary.load()}
+
+    @app.put("/api/vocabulary")
+    def set_vocabulary(entries: list[Entry]):
+        if len(entries) > 500:
+            raise HTTPException(422, "The list can hold 500 words.")
+        clean = {}
+        for e in entries:
+            text = " ".join(e.text.split())
+            heard = [" ".join(h.split())[:80] for h in e.heard if h.strip()]
+            if text:
+                clean[text] = {"kind": e.kind, "text": text, "heard": heard}
+        vocabulary.save(list(clean.values()))
+        return get_vocabulary()
 
     @app.get("/api/files/{job_id}/translation-message")
     def translation_message(request: Request, job=Depends(find)):
-        return {"text": translate.message(to_translate(request, job))}
+        source = to_translate(request, job)
+        # Kept, so that the numbers in the reply fit even if words are edited meanwhile.
+        request.app.state.jobs.write(job, "english_source", source)
+        return {"text": translate.message([line for _, _, line in source])}
 
     @app.post("/api/files/{job_id}/english")
     def make_english(request: Request, body: TextRequest | None = None, job=Depends(find)):
         """With text: a pasted reply. Without: ask Gemini."""
-        source = to_translate(request, job)
+        store = request.app.state.jobs
+        source = (body and store.read(job, "english_source")) or to_translate(request, job)
         try:
             lines = translate.read_reply(body.text, len(source)) if body \
-                else translate.gemini(source)
+                else translate.gemini([line for _, _, line in source])
         except translate.TranslationError as e:
             raise HTTPException(422, str(e))
-        request.app.state.jobs.save_english(
-            job, [[c["start"], c["end"], line] for c, line in zip(source, lines)])
+        store.save_english(
+            job, [[start, end, line] for (start, end, _), line in zip(source, lines)], source)
         return job
 
     @app.get("/api/gemini-key")
@@ -221,7 +299,13 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
     @app.get("/api/files/{job_id}/captions")
     def get_captions(request: Request, job=Depends(find), options=Depends(view),
                      speech: Literal["spoken", "english"] = "spoken"):
-        return {"captions": make(request, job, options, speech)}
+        made = {"captions": make(request, job, options, speech)}
+        if speech == "spoken":
+            made.update(state(load(request, job)))
+        else:
+            source = request.app.state.jobs.read(job, "english").get("source")
+            made["outdated"] = source is not None and source != to_translate(request, job)
+        return plain_json(made)
 
     @app.get("/api/files/{job_id}/srt")
     def get_srt(request: Request, job=Depends(find), options=Depends(view),

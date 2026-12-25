@@ -40,6 +40,23 @@
       <button id="start" class="primary">Transcribe</button>
     </form>
 
+    <details id="wordsBox" class="mine">
+      <summary>My words <span id="wordsCount"></span></summary>
+      <p>Names and spellings you use often. They guide the speech model, and the app suggests changes where it may have misheard one. It never changes a word by itself.</p>
+      <form id="wordsForm">
+        <label class="field">Write it like this <input id="newWord" type="text" maxlength="80" required placeholder="Zerodha"></label>
+        <label class="field">Type
+          <select id="newKind"><option value="name">Name</option><option value="place">Place</option><option value="brand">Brand</option>
+            <option value="misheard">Often misheard word</option><option value="spelling">Preferred spelling</option></select>
+        </label>
+        <label class="field">Often written wrongly as <span class="optional">optional, commas between</span>
+          <input id="newHeard" type="text" maxlength="400" placeholder="zero dha, जीरो धा"></label>
+        <button>Add word</button>
+      </form>
+      <p id="wordsError" class="error" role="alert" hidden></p>
+      <ul id="wordsList" class="plain"></ul>
+    </details>
+
     <div id="recentBox" hidden>
       <h2>Your files</h2>
       <ul id="recent"></ul>
@@ -79,7 +96,12 @@
           </span>
           <label class="follow"><input id="follow" type="checkbox" checked> Follow along</label>
         </div>
-        <p id="picked" class="picked" role="status"></p>
+        <div class="editbar">
+          <p id="picked" class="picked"></p>
+          <span id="saved" class="saved" role="status"></span>
+          <button id="undo" type="button" disabled>Undo</button>
+          <button id="redo" type="button" disabled>Redo</button>
+        </div>
       </div>
 
       <div id="result" hidden>
@@ -94,7 +116,7 @@
             <select id="mode">
               <option value="devanagari">Devanagari (हिंदी)</option>
               <option value="roman">Roman letters</option>
-              <option value="original">Original, as recognised</option>
+              <option value="original">As recognised, no conversion</option>
             </select>
           </label>
           <label class="check" id="englishBox"><input type="checkbox" id="english" checked> Keep English words in English letters</label>
@@ -108,6 +130,10 @@
             </div>
           </details>
         </div>
+        <p id="fixed" class="fixed" hidden>You arranged captions by hand, so they stay where you put them. Caption size now only changes how text wraps.
+          <button id="regroup" type="button">Arrange all captions again</button></p>
+        <p id="outdated" class="warning" hidden></p>
+        <button id="remake" type="button" class="remake" hidden>Remake English captions</button>
         <div id="englishPanel" class="panel" hidden>
           <h3>Make English captions</h3>
           <p>Only the caption text is sent, never your audio. On Gemini's free plan, Google may use that text to improve its products.</p>
@@ -140,6 +166,10 @@
           </div>
         </details>
         <div id="spokenOnly">
+        <div id="suggestions" class="panel" hidden>
+          <h3>Suggestions from My words</h3>
+          <ul id="suggestionList" class="plain"></ul>
+        </div>
         <div class="review">
           <span id="reviewText"></span>
           <button id="next" type="button">Next word to check</button>
@@ -147,9 +177,48 @@
         <p class="legend"><span class="unsure">wavy</span> not sure of the word
           <span class="timing">dashed</span> not sure of the timing
           <span class="sound">dotted</span> spelled by sound
-          <span class="hint">Click a word to play from there. Space plays and pauses.</span></p>
+          <span class="edited">blue bar</span> corrected by you
+          <span class="hint">Click a word to play from there and edit it. Space plays and pauses.</span></p>
         </div>
         <ol id="captions"></ol>
+        <div id="editorHome">
+          <div id="editor" class="editor" role="group" aria-label="Edit word and caption" hidden>
+            <div class="line">
+              <label class="field grow">Word <input id="editText" type="text" maxlength="200" autocomplete="off"></label>
+              <button id="asIs" type="button">It is right</button>
+              <button id="putBack" type="button">Put back original</button>
+              <button id="deleteWord" type="button">Delete word</button>
+            </div>
+            <p id="editNote" class="note"></p>
+            <button id="remember" type="button">Add this correction to My words</button>
+            <div class="line">
+              <label class="field time2">Word starts <input id="wordStart" type="text" inputmode="decimal" autocomplete="off"></label>
+              <label class="field time2">Word ends <input id="wordEnd" type="text" inputmode="decimal" autocomplete="off"></label>
+              <button id="earlier" type="button" title="0.05 seconds earlier">Earlier</button>
+              <button id="later" type="button" title="0.05 seconds later">Later</button>
+              <button id="hear" type="button">Hear word</button>
+            </div>
+            <div class="line">
+              <label class="field grow">New word <input id="addText" type="text" maxlength="200" autocomplete="off"></label>
+              <button id="addBefore" type="button">Add before</button>
+              <button id="addAfter" type="button">Add after</button>
+            </div>
+            <h4>Caption</h4>
+            <div class="line">
+              <button id="split" type="button">Split before this word</button>
+              <button id="moveUp" type="button" title="Together with any words before it in this caption">Move word up</button>
+              <button id="moveDown" type="button" title="Together with any words after it in this caption">Move word down</button>
+              <button id="joinUp" type="button">Join with previous</button>
+              <button id="joinDown" type="button">Join with next</button>
+            </div>
+            <div class="line">
+              <label class="field time2">Caption starts <input id="capStart" type="text" inputmode="decimal" autocomplete="off"></label>
+              <label class="field time2">Caption ends <input id="capEnd" type="text" inputmode="decimal" autocomplete="off"></label>
+              <button id="closeEditor" type="button" class="end">Close</button>
+            </div>
+            <p id="editError" class="error" role="alert" hidden></p>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -157,5 +226,6 @@
 <script src="vendor/wavesurfer.min.js"></script>
 <script src="timeline.js"></script>
 <script src="app.js"></script>
+<script src="editor.js"></script>
 </body>
 </html>

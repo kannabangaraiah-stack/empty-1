@@ -6,6 +6,7 @@ data/<id>/
   peaks.bin         outline for the waveform
   transcript.json   raw words and timings exactly as recognised, never changed
   script.json       your own text matched to the audio, if you added it
+  edits.json        the words and captions with your corrections, and the undo steps
   english.json      English captions, if you made them
   job.json          name, status and settings
 """
@@ -18,7 +19,7 @@ import threading
 import time
 import uuid
 
-from . import align, engines, media, models, transcribe
+from . import align, edit, engines, media, models, transcribe
 from .config import DATA_DIR
 
 BUSY = ("importing", "queued", "downloading", "loading", "transcribing", "matching")
@@ -39,6 +40,7 @@ class Jobs:
         self._cancel = {}
         self._lock = threading.RLock()
         self.items = {}
+        self._open = None  # (file id, project): the one being edited stays in memory
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._restore()
         threading.Thread(target=self._work, daemon=True).start()
@@ -75,12 +77,62 @@ class Jobs:
         path = self.folder(job["id"]) / f"{name}.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
-    def transcript(self, job):
-        """What to show: the user's own text when there is one."""
-        return self.read(job, "script") or self.read(job, "transcript")
+    def write(self, job, name, value):
+        _write_json(self.folder(job["id"]) / f"{name}.json", value)
 
-    def save_english(self, job, items):
-        _write_json(self.folder(job["id"]) / "english.json", {"items": items})
+    def project(self, job):
+        """The words and captions to show, with any edits. None before transcription."""
+        with self._lock:
+            if self._open and self._open[0] == job["id"]:
+                return self._open[1]
+            doc = self.read(job, "edits")
+            for name in ("script", "transcript"):  # the user's own text when there is one
+                path = self.folder(job["id"]) / f"{name}.json"
+                if doc is None and path.exists():
+                    doc = edit.from_transcript(self.read(job, name), str(path.stat().st_mtime_ns))
+            if doc:
+                self._open = (job["id"], doc)
+            return doc
+
+    def change(self, job, version, op, options):
+        """Apply one edit and save it. Returns (before, after)."""
+        with self._lock:
+            if job["status"] in BUSY:
+                raise edit.EditError("Please wait until this file is finished.")
+            doc = self.project(job)
+            if doc is None or doc["version"] != version:
+                return doc, None
+            new = edit.apply(doc, op, options, job["duration"])
+            if new is not doc:
+                self._save_project(job, new)
+            return doc, new
+
+    def _save_project(self, job, doc):
+        _write_json(self.folder(job["id"]) / "edits.json", doc)
+        self._open = (job["id"], doc)
+        if not job.get("has_edits"):
+            self.update(job, has_edits=True)
+
+    def _new_text(self, job, name, label):
+        """The text changed as a whole. Returns a note if edits were replaced."""
+        with self._lock:
+            old = self.read(job, "edits")
+            self._open = None
+            if old is None:
+                return []
+            self._save_project(job, edit.replace_all(old, self.read(job, name), label))
+            return ["Your earlier edits were replaced. Press Undo to bring them back."]
+
+    def drop_script(self, job):
+        with self._lock:
+            if job["status"] in BUSY:
+                return False
+            self.forget(job, "script", "english", "english_source")
+            self.update(job, warnings=self._new_text(job, "transcript", "Go back to the recognised text"))
+            return True
+
+    def save_english(self, job, items, source):
+        _write_json(self.folder(job["id"]) / "english.json", {"items": items, "source": source})
         self.update(job, has_english=True)
 
     def forget(self, job, *names):
@@ -184,7 +236,8 @@ class Jobs:
             return
         job.pop("script_text")
         _write_json(self.folder(job["id"]) / "script.json", {**transcript, "segments": segments})
-        self.forget(job, "english")  # its lines belonged to the old text
+        self.forget(job, "english", "english_source")  # its lines belonged to the old text
+        notes = self._new_text(job, "script", "Match your text to the audio") + notes
         self.update(job, status="done", progress=1, has_script=True, warnings=notes)
 
     def _process(self, job, cancelled):
@@ -216,7 +269,8 @@ class Jobs:
         _write_json(self.folder(job["id"]) / "transcript.json", {
             "engine": self._engine.name, "model": model_id,
             "language": job["settings"]["language"], "segments": segments, "pieces": pieces})
-        self.forget(job, "script", "english")
+        self.forget(job, "script", "english", "english_source")
+        warnings = self._new_text(job, "transcript", "Transcribe again") + warnings
         self.update(job, status="done", progress=1,
                     seconds_taken=round(time.time() - job["started"], 1),
                     warnings=self._engine.notices + warnings)

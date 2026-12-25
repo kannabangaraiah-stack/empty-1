@@ -1,7 +1,8 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const BUSY = ["importing", "queued", "downloading", "loading", "transcribing", "matching"];
-let current = null, models = [], shown = "", words = [];
+let current = null, models = [], shown = "";
+let rows = [], words = [], project = {}; // captions on the page, their words, and the state of the edits
 
 async function api(path, options) {
   let response;
@@ -9,7 +10,7 @@ async function api(path, options) {
   catch { throw new Error("The app is not running. Start it again, then reload this page."); }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.");
+    throw Object.assign(new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again."), { status: response.status });
   }
   return response.json();
 }
@@ -138,7 +139,7 @@ function render() {
   Timeline.open(job.duration === null ? null : job).catch(e => say("error", e.message));
   $("result").hidden = $("download").hidden = job.status !== "done";
   if (busy) shown = "";
-  $("removeScript").hidden = !job.has_script;
+  $("removeScript").hidden = !job.has_script && !job.has_edits;
   if (job.status === "done" && shown !== job.id) {
     shown = job.id;
     $("scriptBox").open = false; $("keyForm").hidden = $("replyForm").hidden = true;
@@ -160,49 +161,76 @@ async function showCaptions() {
   $("englishBox").hidden = english || $("mode").value === "original";
   $("englishPanel").hidden = !english || !!current.has_english;
   $("download").disabled = english && !current.has_english;
-  words = []; $("captions").replaceChildren(); Timeline.show([], []);
+  Editor.park(); rows = []; $("captions").replaceChildren(); relink();
   if (english && !current.has_english) return;
   let data;
   try { data = await api(`files/${id}/captions?${query()}`); }
   catch (e) { return say("error", e.message); }
-  if (current?.id !== id) return;
-  words = []; const lines = [];
-  $("captions").replaceChildren(...data.captions.map(c => {
-    const li = document.createElement("li"), time = document.createElement("button"), p = document.createElement("p");
-    const line = { b: li, start: c.start, end: c.end };
-    time.type = "button"; time.className = "time";
-    time.textContent = `${clock(c.start)}.${Math.floor(c.start * 10 % 10)} - ${clock(c.end)}.${Math.floor(c.end * 10 % 10)}`;
-    time.title = "Play this caption"; time.onclick = () => Timeline.playFrom(c.start);
-    if (!c.words.length) c.lines.forEach((text, i) => p.append(...(i ? [document.createElement("br")] : []), text));
-    let left = c.lines[0].split(" ").length, row = 0;
-    c.words.forEach(w => {
-      if (left <= 0 && row + 1 < c.lines.length) { p.append(document.createElement("br")); left = c.lines[++row].split(" ").length; }
-      left -= w.display.split(" ").length;
-      p.append(wordButton(w, line), " ");
-    });
-    li.append(time, p); lines.push(line); return li;
-  }));
-  Timeline.show(words, lines);
-  const check = words.filter(w => w.check).length;
-  $("reviewText").textContent = !words.length ? "" : check ? `${check} of ${words.length} words are worth checking` : "No uncertain words";
-  $("next").hidden = !check; $("download").disabled = !data.captions.length;
+  if (current?.id !== id || english !== ($("speech").value === "english")) return;
+  say("outdated", data.outdated && "You changed the words after making these English captions. Remake them to include the changes.");
+  $("remake").hidden = !data.outdated;
+  if (!english) project = data;
+  spliceCaptions({ ...data, at: 0, removed: rows.length });
+  Words.suggest();
+}
+/* Replaces some captions and leaves the rest of the page alone, so hours of text stay quick. */
+function spliceCaptions({ at, removed, captions, ...state }) {
+  const fresh = captions.map(captionRow), list = $("captions");
+  Editor.park();
+  const before = rows[at + removed]?.li || null;
+  for (const row of rows.splice(at, removed, ...fresh)) row.li.remove();
+  for (let i = 0; i < fresh.length; i += 500) {
+    const part = document.createDocumentFragment();
+    part.append(...fresh.slice(i, i + 500).map(r => r.li)); list.insertBefore(part, before);
+  }
+  if (state.version) { project = state; Editor.state(); Words.suggest(); }
+  relink();
+  if ($("scriptBox").open) fillScript();
+}
+function relink() {
+  words = rows.flatMap(r => r.items);
+  Timeline.show(words, rows.map(r => r.line));
+  const check = words.filter(w => w.check).length, mine = words.filter(w => w.w.edited.length).length;
+  $("reviewText").textContent = !words.length ? "" : (check ? `${check} of ${words.length} words are worth checking` : "No uncertain words")
+    + (mine ? `. ${mine} corrected by you.` : "");
+  $("next").hidden = !check; $("download").disabled = !rows.length;
+}
+function captionRow(c) {
+  const li = document.createElement("li"), time = document.createElement("button"), p = document.createElement("p");
+  const line = { b: li, start: c.start, end: c.end }, items = [];
+  time.type = "button"; time.className = "time";
+  time.textContent = `${clock(c.start)}.${Math.floor(c.start * 10 % 10)} - ${clock(c.end)}.${Math.floor(c.end * 10 % 10)}`;
+  if (c.long) { const note = document.createElement("span"); note.className = "long"; note.textContent = "Long"; note.title = "Longer than the caption size you chose"; time.append(" ", note); }
+  time.title = "Play this caption"; time.onclick = () => Timeline.playFrom(c.start);
+  if (!c.words.length) c.lines.forEach((text, i) => p.append(...(i ? [document.createElement("br")] : []), text));
+  let left = c.lines[0].split(" ").length, row = 0;
+  c.words.forEach(w => {
+    if (left <= 0 && row + 1 < c.lines.length) { p.append(document.createElement("br")); left = c.lines[++row].split(" ").length; }
+    left -= w.display.split(" ").length;
+    const item = wordButton(w, line); items.push(item); p.append(item.b, " ");
+  });
+  li.append(time, p);
+  return { li, line, items };
 }
 function wordButton(w, line) {
   const b = document.createElement("button"), notes = [];
   b.type = "button"; b.className = "word"; b.textContent = w.display;
   if (w.change === "sound") { b.classList.add("sound"); notes.push("Spelled by sound"); }
-  if (w.timing !== "word") { b.classList.add("timing"); notes.push(w.timing === "missing" ? "No timing for this word, only for its sentence" : "Timing may be wrong"); }
+  const timed = w.timing === "word" || w.timing === "manual";
+  if (!timed) { b.classList.add("timing"); notes.push({ missing: "No timing for this word, only for its sentence", estimate: "Its time is a guess, because you added it" }[w.timing] || "Timing may be wrong"); }
+  if (w.edited.length) { b.classList.add("edited"); notes.push(w.edited.includes("added") ? "Added by you" : `Corrected by you (${w.edited.join(" and ")})`); }
+  if (w.was) notes.push("Recognised as: " + w.was);
   if (w.unsure && w.source) { b.classList.add("unsure"); notes.push("In your text, but hard to hear in the audio"); }
   else if (w.unsure) { b.classList.add("unsure"); notes.push(`Only ${Math.round(w.confidence * 100)}% sure of this word`); }
   if (w.change) notes.push("Original spelling: " + w.text);
   b.title = notes.join(". ");
   if (b.title) b.setAttribute("aria-label", `${w.display}. ${b.title}`);
   // timed: false means only the sentence has real times, so the word itself is never lit up.
-  const item = { b, text: w.display, timed: w.start !== null, start: w.start ?? line.start,
-    end: w.end ?? line.end, doubtful: w.timing === "uncertain", check: w.unsure || w.timing !== "word" };
-  words.push(item);
+  const item = { b, w, id: w.id, caption: line, text: w.display, timed: w.start !== null, start: w.start ?? line.start,
+    end: w.end ?? line.end, doubtful: !timed, check: w.unsure || !timed };
   b.onclick = () => { Timeline.select(item); Timeline.playFrom(item.start); };
-  return b;
+  b.ondblclick = () => { $("editText").focus(); $("editText").select(); };
+  return item;
 }
 $("next").onclick = () => {
   const from = words.indexOf(Timeline.selected);
@@ -229,6 +257,7 @@ async function fillScript() {
     $("scriptText").value = filled = text; $("scriptText").dataset.file = id;
   } catch (e) { say("error", e.message); }
 }
+$("scriptBox").ontoggle = () => { if ($("scriptBox").open && current?.status === "done") fillScript(); };
 $("matchScript").onclick = async () => {
   try {
     current = await post(`files/${current.id}/script`, { text: $("scriptText").value });
@@ -241,6 +270,7 @@ $("removeScript").onclick = async () => {
 };
 
 /* ---- English ---- */
+$("remake").onclick = () => { $("englishPanel").hidden = false; $("remake").hidden = true; };
 async function english(work) {
   const buttons = [...$("englishPanel").querySelectorAll("button")], id = current.id;
   say("englishError", ""); buttons.forEach(b => b.disabled = true);
@@ -292,4 +322,4 @@ async function recent() {
     li.append(open, remove); return li;
   }));
 }
-loadModels().then(recent).catch(e => say("uploadError", e.message));
+addEventListener("load", () => loadModels().then(recent).catch(e => say("uploadError", e.message)));

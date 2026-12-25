@@ -113,14 +113,29 @@ def _best_breaks(words, rules):
 
 
 def _caption(words, start, end, rules):
-    lines = balanced([w["display"] for w in words], rules.line_chars, rules.lines)
-    return {"start": start, "end": end, "lines": lines, "words": list(words)}
+    texts, count = [w["display"] for w in words], rules.lines
+    while not wrap(texts, rules.line_chars, count):
+        count += 1  # too long for the chosen size: more lines, and marked
+    return {"start": start, "end": end, "lines": balanced(texts, rules.line_chars, count),
+            "words": list(words), "long": count > rules.lines}
+
+
+def arrange(groups, rules):
+    """Captions from fixed groups: (group, its words). A group can carry its own times."""
+    out = []
+    for g, words in groups:
+        first, last = words[0], words[-1]
+        start = first["within"][0] if first["start"] is None else first["start"]
+        end = last["within"][1] if last["end"] is None else last["end"]
+        out.append({**_caption(words, g.get("start", start), g.get("end", end), rules),
+                    "set_end": "end" in g})
+    return _tidy_times(out)
 
 
 def _tidy_times(captions, shortest=0.7):
     """Give very short captions time to be read, and never let two overlap."""
     for i, c in enumerate(captions):
-        c["end"] = max(c["end"], c["start"] + shortest)
+        c["end"] = max(c["end"], c["start"] + (0.05 if c.pop("set_end", False) else shortest))
         if i + 1 < len(captions):
             following = captions[i + 1]
             following["start"] = max(following["start"], c["start"] + 0.05)

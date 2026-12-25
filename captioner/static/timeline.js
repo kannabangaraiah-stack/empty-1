@@ -80,6 +80,7 @@ const Timeline = (() => {
     selected = item;
     drawMark();
     $("picked").replaceChildren();
+    api.onselect?.(item);
     if (!item) return;
     item.b.classList.add("selected"); item.b.setAttribute("aria-current", "true");
     const name = document.createElement("strong"); name.textContent = item.text;
@@ -150,16 +151,19 @@ const Timeline = (() => {
 
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => wave?.setOptions(colours()));
 
-  return {
-    open, select, playFrom, playOnly,
+  const api = {
+    open, select, playFrom, playOnly, full, reveal, onselect: null,
     get selected() { return selected; },
     show(newWords, newLines) {
-      select(null); litWord = litLine = null;
+      const keep = selected?.id;
+      litWord?.b.classList.remove("playing"); litLine?.b.classList.remove("now"); litWord = litLine = null;
       words = newWords; lines = [...newLines].sort((a, b) => a.start - b.start);
       timed = words.filter(w => w.timed).sort((a, b) => a.start - b.start);
       // Very short words stay lit long enough to be seen, but never into the next word.
       timed.forEach((w, i) => { w.until = Math.max(w.end, Math.min(w.start + .12, timed[i + 1]?.start ?? duration)); });
+      select(keep === undefined ? null : words.find(w => w.id === keep) || null); // still the same word after an edit
       tick();
     },
   };
+  return api;
 })();

@@ -33,7 +33,7 @@ class TranslationError(Exception):
 
 
 def _numbered(captions):
-    return "\n".join(f"{i}. {' '.join(c['lines'])}" for i, c in enumerate(captions, 1))
+    return "\n".join(f"{i}. {line}" for i, line in enumerate(captions, 1))
 
 
 def message(captions, letters=70):
