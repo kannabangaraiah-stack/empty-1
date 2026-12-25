@@ -9,7 +9,7 @@ const Timeline = (() => {
   const hooks = {};
   let words = [], lines = [], timed = [];
   let selected = null, litWord = null, litLine = null, stopAt = null, playlist = [], mark = null, frame = 0;
-  let scrolledAt = 0;
+  let scrolledAt = 0, staying = false; // staying: a word was clicked, so its editor stays in view
 
   const full = s => {
     const ms = Math.round(s * 1000), h = Math.floor(ms / 3600000), two = n => String(n).padStart(2, "0");
@@ -51,9 +51,16 @@ const Timeline = (() => {
     $("stage").hidden = !job; $("listenBox").hidden = !job?.audio;
     if (!job) { wave?.destroy(); wave = mark = null; audio.removeAttribute("src"); audio.load(); return; }
     const which = sound === "original" ? "?original=1" : `?v=${sound}`;
-    const response = await fetch(`/api/files/${job.id}/peaks${which}`);
-    if (!response.ok) throw new Error("The waveform could not be loaded. Reload the page to try again.");
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    let bytes;
+    try {
+      const response = await fetch(`/api/files/${job.id}/peaks${which}`);
+      if (!response.ok) throw 0;
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch {
+      if (mine !== ticket) return;
+      openId = null; wave?.destroy(); wave = mark = null; audio.removeAttribute("src"); audio.load(); // so that it is tried again
+      throw new Error("The sound could not be loaded. Check that the app is running, then open the file again.");
+    }
     if (mine !== ticket) return;
     clips = job.audio?.clips || null;
     duration = sound === "original" || !job.audio ? job.duration : job.audio.length;
@@ -68,7 +75,7 @@ const Timeline = (() => {
       container: $("wave"), media: audio, peaks: [peaks], duration, url: audio.src, height: 96,
       barWidth: 2, barGap: 1, barRadius: 1, cursorWidth: 2, dragToSeek: true, autoCenter: false, ...colours(),
     });
-    wave.on("interaction", () => { stopAt = null; playlist = []; tick(); });
+    wave.on("interaction", () => { staying = false; stopAt = null; playlist = []; tick(); });
     wave.on("ready", () => { addMark(); showRemoved(); setZoom(); tick(); hooks.onwave?.(); });
     wave.on("error", () => { $("picked").textContent = "The sound could not be played. Reload the page to try again."; });
     $("wave").setAttribute("aria-valuemax", Math.round(duration));
@@ -120,7 +127,7 @@ const Timeline = (() => {
   }
   function select(item) {
     selected?.b.classList.remove("selected"); selected?.b.removeAttribute("aria-current");
-    selected = item;
+    selected = item; staying = !!item;
     drawMark();
     $("picked").replaceChildren();
     api.onselect?.(item);
@@ -134,7 +141,7 @@ const Timeline = (() => {
 
   /* ---- playing ---- */
   const start = () => audio.play().catch(() => {});
-  function playFrom(time) { stopAt = null; playlist = []; audio.currentTime = toAudio(time); tick(); start(); }
+  function playFrom(time) { staying = false; stopAt = null; playlist = []; audio.currentTime = toAudio(time); tick(); start(); }
   function playParts(parts) { // [from, to] pairs in the open sound, one after another
     const [[from, to], ...rest] = parts;
     audio.currentTime = from; stopAt = to; playlist = rest; tick(); start();
@@ -143,7 +150,7 @@ const Timeline = (() => {
     const from = toAudio(item.start);
     playParts([[Math.max(0, from - .15), Math.max(from + item.end - item.start, from + .4) + .15]]);
   }
-  function toggle() { stopAt = null; playlist = []; if (audio.paused) start(); else audio.pause(); }
+  function toggle() { staying = false; stopAt = null; playlist = []; if (audio.paused) start(); else audio.pause(); }
   $("play").onclick = toggle;
   $("stop").onclick = () => { stopAt = null; playlist = []; audio.pause(); audio.currentTime = 0; tick(); wave?.setScrollTime(0); };
   $("speed").onchange = () => { audio.playbackRate = Number($("speed").value); };
@@ -171,13 +178,23 @@ const Timeline = (() => {
     if (word !== litWord) { litWord?.b.classList.remove("playing"); word?.b.classList.add("playing"); litWord = word; }
     if (line !== litLine) {
       litLine?.b.classList.remove("now"); line?.b.classList.add("now"); litLine = line;
-      if (line && !audio.paused && $("follow").checked && performance.now() - scrolledAt > 3000) reveal(line.b);
+      if (line && !audio.paused && $("follow").checked && !staying && performance.now() - scrolledAt > 3000) reveal(line.b);
     }
   }
-  function reveal(li) {
-    const box = li.getBoundingClientRect(), top = $("stage").getBoundingClientRect().bottom;
-    if (box.top < top || box.bottom > innerHeight - 20) scrollTo({ top: scrollY + box.top - top - 90, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  function reveal(target, now) { // below the player, which covers the top of the page
+    const calm = now || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const go = () => {
+      const box = target.getBoundingClientRect(), stage = $("stage"), top = stage.getBoundingClientRect().bottom;
+      if (box.top < top + 8 || box.bottom > innerHeight - (now ? 240 : 20))
+        scrollTo({ top: scrollY + box.top - stage.offsetHeight - (now ? 40 : 90), behavior: calm ? "auto" : "smooth" });
+    };
+    go(); if (now) requestAnimationFrame(go); // captions that were never drawn get their real height
   }
+  addEventListener("focusin", e => { // with the keyboard, never stop behind the player
+    if (!e.target.closest?.("#result") || !e.target.matches(":focus-visible")) return;
+    const under = $("stage").getBoundingClientRect().bottom + 8 - e.target.getBoundingClientRect().top;
+    if (under > 0) scrollBy(0, -under - 20);
+  });
   // Let the reader look around without being pulled back at once.
   for (const type of ["wheel", "touchmove"]) addEventListener(type, () => { scrolledAt = performance.now(); }, { passive: true });
   function loop() { tick(); frame = requestAnimationFrame(loop); }
@@ -191,7 +208,9 @@ const Timeline = (() => {
   const mine = e => e.code === "Space" && openId && !typing(e) && !(e.target.closest("button") && !e.target.closest(".word, .time, #play"));
   addEventListener("keydown", e => {
     if (mine(e)) { e.preventDefault(); if (!e.repeat) toggle(); }
-    else if (e.target === $("wave") && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+    else if (e.target === $("wave") && ["Home", "End"].includes(e.key)) {
+      e.preventDefault(); stopAt = null; playlist = []; audio.currentTime = e.key === "Home" ? 0 : duration;
+    } else if (e.target === $("wave") && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
       e.preventDefault(); stopAt = null; playlist = [];
       audio.currentTime = Math.min(duration, Math.max(0, audio.currentTime + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1)));
     }

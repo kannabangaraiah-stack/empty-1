@@ -3,7 +3,7 @@
    time and gets back only the captions that look different. */
 const Editor = (() => {
   const panel = $("editor"), text = $("editText"), add = $("addText");
-  let item = null, queue = Promise.resolve(), focusWord = false;
+  let item = null, queue = Promise.resolve(), waiting = 0, focusWord = false, moving = false, held = null;
   const known = { text: "", wordStart: "", wordEnd: "", capStart: "", capEnd: "" };
 
   const seconds = value => {
@@ -19,33 +19,43 @@ const Editor = (() => {
   };
 
   /* ---- sending changes, strictly one after another ---- */
+  const TIMED = ["cut", "time", "bounds"]; // these mean a moment in the sound that is open now
+  function next(work) {
+    waiting++;
+    queue = queue.then(work).catch(e => say("error", e.message)).finally(() => { waiting--; });
+    return queue;
+  }
+  /* Saves what is being typed and waits for everything before it. */
+  async function flush() {
+    if (panel.contains(document.activeElement)) document.activeElement.blur();
+    await queue;
+  }
+  addEventListener("beforeunload", e => { flush(); if (waiting) e.preventDefault(); });
   function send(op) {
-    const id = current.id;
-    queue = queue.then(async () => {
+    const id = current.id, view = query(), sound = current.audio?.v ?? null;
+    return next(async () => {
       if (current?.id !== id) return;
       say("editError", ""); $("saved").textContent = "Saving...";
       try {
-        const result = await post(`files/${id}/edit?${query()}`, { version: project.version, op });
+        if (TIMED.includes(op.type) && sound !== (current.audio?.v ?? null))
+          throw Object.assign(new Error("The audio changed in the meantime, so this was not done. Please select it again."), { status: 409 });
+        const result = await post(`files/${id}/edit?${view}`, { version: project.version, op });
         if (current?.id !== id) return;
         current.has_edits = true;
-        const newSound = (current.audio?.v ?? null) !== (result.audio?.v ?? null);
-        current.audio = result.audio;
-        if ($("speech").value === "spoken") spliceCaptions(result);
-        else { project = result; state(); await showCaptions(); }
-        if (newSound) {
-          if (op.type === "cut") Timeline.goTo(op.start);
-          Cut.clear(); showFacts(); await Timeline.open(current);
-        }
+        current.warnings = result.warnings; showWarnings();
+        if (view.get("speech") === "spoken") spliceCaptions(result);
+        await syncSound(result.audio, op.type === "cut" ? op.start : undefined);
+        if (view.get("speech") !== "spoken") await showCaptions(view);
         $("saved").textContent = "All changes saved";
         if (op.type === "undo" || op.type === "redo") showPlace(result);
       } catch (e) {
         $("saved").textContent = "Not saved";
         if (e.status === 409) await showCaptions();
-        if (item) fill();
+        if (item && e.status) fill();
+        else if (item) known.text = item.w.display; // not reached: keep what was typed, to try again
         say(op.type === "cut" ? "cutError" : item && !panel.hidden ? "editError" : "error", e.message);
       }
     });
-    return queue;
   }
   function showPlace(result) {
     const row = rows[Math.min(result.at, rows.length - 1)];
@@ -53,18 +63,34 @@ const Editor = (() => {
   }
 
   /* ---- the panel sits under the caption of the selected word ---- */
-  function park() { if (panel.parentNode !== $("editorHome")) $("editorHome").append(panel); }
+  function park() {
+    if (panel.parentNode === $("editorHome")) return;
+    const active = panel.contains(document.activeElement) ? document.activeElement : null;
+    held = active && { active, range: active.type === "text" ? [active.selectionStart, active.selectionEnd] : null };
+    moving = true; $("editorHome").append(panel); moving = false; // moving it takes the focus away
+  }
+  /* Where the keyboard was, and the nearest sensible place when that is gone after a change. */
+  function focused() {
+    const active = document.activeElement, word = words.find(w => w.b === active), row = rows.find(r => r.li.contains(active));
+    return active === document.body ? null : { active, word: word?.id ?? (panel.contains(active) ? item?.id : row?.items[0]?.id) };
+  }
+  function refocus(was) {
+    if (!was || document.activeElement !== document.body) return;
+    const usable = b => b?.isConnected && !b.disabled && b.offsetParent;
+    [was.active, words.find(w => w.id === was.word)?.b, item?.b, $("undo"), $("redo"), $("play")].find(usable)?.focus({ preventScroll: true });
+  }
   function attach(next) {
     item = next && $("speech").value === "spoken" ? next : null;
     panel.hidden = !item;
-    if (!item) return park();
-    const active = panel.contains(document.activeElement) ? document.activeElement : null;
-    const range = active && active.type === "text" ? [active.selectionStart, active.selectionEnd] : null;
+    if (!item) { park(); held = null; return; }
     const li = item.b.closest("li");
     if (panel.parentNode !== li) {
-      li.append(panel);
-      if (active && !focusWord) { active.focus({ preventScroll: true }); if (range) active.setSelectionRange(...range); }
+      park(); li.append(panel);
+      if (held && !focusWord && !held.active.disabled) {
+        held.active.focus({ preventScroll: true }); if (held.range) held.active.setSelectionRange(...held.range);
+      }
     }
+    held = null;
     fill();
     if (focusWord) { focusWord = false; item.b.focus({ preventScroll: true }); }
   }
@@ -92,11 +118,18 @@ const Editor = (() => {
 
   /* ---- fields save when you leave them or press Enter ---- */
   const forItem = extra => ({ id: item.w.id, ...extra });
-  text.onchange = () => { if (text.value !== known.text) send({ type: "text", text: text.value, ...forItem() }); };
+  function saves(field, name, save) { // on leaving, but not when the panel itself moves
+    field.addEventListener("blur", () => {
+      if (moving || !item || field.value === known[name] || field.dataset.word !== String(item.w.id)) return;
+      known[name] = field.value; save();
+    });
+  }
+  saves(text, "text", () => send({ type: "text", text: text.value, ...forItem() }));
   text.onfocus = () => $("player").pause();
   function timeField(id, type, side) {
-    $(id).onchange = () => {
+    saves($(id), id, () => {
       const value = seconds($(id).value);
+      $(id).toggleAttribute("aria-invalid", value === null);
       if (value === null) { say("editError", "Write times like 0:12.50 or 1:02:03.250."); return; }
       const op = { type, ...forItem({ [side]: value }) };
       if (type === "time" && item.w.start === null) { // needs both before it means anything
@@ -104,17 +137,19 @@ const Editor = (() => {
         if (op.start === null || op.end === null) return;
       }
       send(op);
-    };
+    });
   }
   timeField("wordStart", "time", "start"); timeField("wordEnd", "time", "end");
   timeField("capStart", "bounds", "start"); timeField("capEnd", "bounds", "end");
   panel.addEventListener("keydown", e => {
-    if (e.key === "Escape") { e.preventDefault(); const word = item.b; Timeline.select(null); word.focus({ preventScroll: true }); }
+    if (e.key === "Escape") { e.preventDefault(); if (e.target === text) text.value = known.text; else if (known[e.target.id] !== undefined) e.target.value = known[e.target.id]; const word = item.b; Timeline.select(null); word.focus({ preventScroll: true }); }
     if (e.key === "Enter" && e.target.tagName === "INPUT") {
       e.preventDefault();
       if (e.target === add) return insert("after");
-      focusWord = e.target === text; e.target.blur();
-      if (focusWord && text.value === known.text) { focusWord = false; item.b.focus({ preventScroll: true }); }
+      const same = text.value === known.text;
+      focusWord = e.target === text && !same; e.target.blur();
+      if (e.target === text && same) item.b.focus({ preventScroll: true });
+      else if (e.target !== text) e.target.focus({ preventScroll: true });
     }
   });
 
@@ -134,7 +169,7 @@ const Editor = (() => {
   click("moveDown", () => send({ type: "move", to: "next", ...forItem() }));
   click("joinUp", () => send({ type: "merge", to: "previous", ...forItem() }));
   click("joinDown", () => send({ type: "merge", to: "next", ...forItem() }));
-  click("closeEditor", () => Timeline.select(null));
+  click("closeEditor", () => { const word = item.b; Timeline.select(null); word.focus({ preventScroll: true }); });
   click("remember", async () => {
     const strip = t => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, "");
     if (await Words.add("misheard", strip(item.w.text), [strip(item.w.was)])) $("remember").hidden = true;
@@ -167,7 +202,7 @@ const Editor = (() => {
       li.append(what, when); return li;
     }));
   }
-  return { attach, park, send, state, seconds };
+  return { attach, park, send, next, flush, focused, refocus, state, seconds };
 })();
 Timeline.onselect = Editor.attach;
 
@@ -175,9 +210,9 @@ Timeline.onselect = Editor.attach;
 const Words = (() => {
   const KINDS = { name: "Name", place: "Place", brand: "Brand", misheard: "Often misheard", spelling: "Spelling" };
   let entries = [], timer;
-  async function store(next) {
+  async function store(path, change) { // one word at a time: another window may have added some
     say("wordsError", "");
-    try { entries = (await post("vocabulary", next, "PUT")).entries; draw(); suggest(); return true; }
+    try { entries = (await post(path, change)).entries; draw(); suggest(); return true; }
     catch (e) { say("wordsError", e.message); return false; }
   }
   function draw() {
@@ -187,14 +222,14 @@ const Words = (() => {
       const strong = document.createElement("strong"); strong.textContent = e.text;
       what.append(strong, ` ${KINDS[e.kind].toLowerCase()}${e.heard.length ? `, heard as ${e.heard.join(", ")}` : ""}`);
       remove.type = "button"; remove.textContent = "Remove"; remove.setAttribute("aria-label", "Remove " + e.text);
-      remove.onclick = () => store(entries.filter(x => x !== e));
+      remove.onclick = async () => { if (await store("vocabulary/remove", { text: e.text })) $("newWord").focus(); };
       li.append(what, remove); return li;
     }));
   }
   async function add(kind, text, heard) {
     const old = entries.find(e => e.text === text);
     const all = [...new Set([...(old?.heard || []), ...heard.filter(h => h && h !== text)])];
-    return store([...entries.filter(e => e.text !== text), { kind: old?.kind || kind, text, heard: all }]);
+    return store("vocabulary", { kind: old?.kind || kind, text, heard: all });
   }
   $("wordsForm").onsubmit = async e => {
     e.preventDefault();
@@ -223,7 +258,7 @@ const Words = (() => {
       li.append(what,
         button("Show", () => {
           const word = words.find(w => w.id === places[turn % places.length].ids[0]); turn++;
-          if (word) { Timeline.select(word); word.b.closest("li").scrollIntoView({ block: "center" }); Timeline.playOnly(word); }
+          if (word) { Timeline.select(word); Timeline.reveal(word.b, true); Timeline.playOnly(word); }
         }),
         button(places.length > 1 ? "Change all" : "Change", () => Editor.send({ type: "replace", items: places.map(({ ids, text }) => ({ ids, text })) })),
         button("Ignore", async () => { await Editor.send({ type: "ignore", text: key }); suggest(); }));

@@ -38,6 +38,7 @@
         <small>Helps the model, but does not guarantee it will get them right.</small>
       </label>
       <button id="start" class="primary">Transcribe</button>
+      <small id="againNote" hidden>This replaces the text you have now. Undo brings it back.</small>
     </form>
 
     <details id="wordsBox" class="mine">
@@ -72,7 +73,8 @@
         <div><h2 id="name"></h2><p id="facts"></p></div>
         <button id="download" class="primary" hidden>Download SRT</button>
       </div>
-      <div id="status" class="status" role="status" hidden>
+      <p id="announce" class="unseen" role="status"></p>
+      <div id="status" class="status" hidden>
         <div class="row"><span id="statusText"></span><button id="cancel" type="button">Cancel</button></div>
         <progress id="bar" max="1"></progress>
       </div>
@@ -99,7 +101,7 @@
           <label class="follow"><input id="follow" type="checkbox" checked> Follow along</label>
         </div>
         <div id="cutBar" class="cutbar" role="group" aria-label="Selected audio" hidden>
-          <p id="cutHelp">Drag over the waveform, or click the first and then the last word.</p>
+          <p id="cutHelp" role="status">Drag over the waveform, or choose the first and then the last word.</p>
           <div id="cutTools" hidden>
             <div class="line">
               <label class="field time2">From <input id="cutStart" type="text" inputmode="decimal" autocomplete="off"></label>
@@ -163,7 +165,7 @@
         <button id="remake" type="button" class="remake" hidden>Remake English captions</button>
         <div id="englishPanel" class="panel" hidden>
           <h3>Make English captions</h3>
-          <p>Only the caption text is sent, never your audio. On Gemini's free plan, Google may use that text to improve its products.</p>
+          <p>Only the caption text is sent, never your audio. On Gemini's free plan, Google may use that text to improve its products, and people may read it.</p>
           <div class="row start">
             <button id="gemini" type="button" class="primary">Translate with Gemini</button>
             <button id="copyMessage" type="button">Copy a message for ChatGPT instead</button>
@@ -176,6 +178,9 @@
             <button>Save key and translate</button>
           </form>
           <form id="replyForm" hidden>
+            <label class="field" id="messageBox" hidden>Your browser did not allow copying. Copy this message yourself
+              <textarea id="message" rows="5" readonly></textarea>
+            </label>
             <label class="field"><span id="replyLabel">Message copied. Paste it into ChatGPT, then paste the whole reply here</span>
               <textarea id="reply" rows="5" required></textarea>
             </label>
@@ -237,7 +242,7 @@
               <button id="addBefore" type="button">Add before</button>
               <button id="addAfter" type="button">Add after</button>
             </div>
-            <h4>Caption</h4>
+            <h3>Caption</h3>
             <div class="line">
               <button id="split" type="button">Split before this word</button>
               <button id="moveUp" type="button" title="Together with any words before it in this caption">Move word up</button>

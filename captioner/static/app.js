@@ -25,8 +25,9 @@ const size = b => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6)
 function say(id, text) { $(id).textContent = text || ""; $(id).hidden = !text; }
 
 /* ---- importing ---- */
-function upload(file) {
+async function upload(file) {
   if (!file) return;
+  await Editor.flush();
   say("uploadError", "");
   const request = new XMLHttpRequest();
   request.open("POST", "/api/files");
@@ -56,7 +57,7 @@ async function loadModels() {
   const selected = $("model").value;
   models = (await api("models")).models;
   $("model").replaceChildren(...models.map(m => new Option(
-    `${m.label} (${m.id})` + (m.recommended ? " - best for this computer" : ""), m.id)));
+    m.label + (m.recommended ? " (recommended)" : ""), m.id)));
   $("model").value = selected || models.find(m => m.recommended).id;
   modelNote();
 }
@@ -66,7 +67,9 @@ function modelNote() {
   $("modelNote").textContent = m.note + (m.downloaded ? " Already downloaded." :
     ` Needs a one-time ${size(m.size)} download, then works offline.`) +
     (m.fits ? "" : ` This computer may not have enough memory (${m.ram} GB advised).`);
-  $("start").textContent = m.downloaded ? "Transcribe" : `Download ${size(m.size)} and transcribe`;
+  const again = current?.status === "done" ? "Transcribe again" : "Transcribe";
+  $("start").textContent = m.downloaded ? again : `Download ${size(m.size)} and ${again.toLowerCase()}`;
+  $("againNote").hidden = current?.status !== "done";
 }
 $("model").onchange = modelNote;
 
@@ -74,6 +77,7 @@ $("model").onchange = modelNote;
 $("setup").onsubmit = async e => {
   e.preventDefault();
   $("start").disabled = true;
+  await Editor.flush();
   try {
     current = await api(`files/${current.id}/transcribe`, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -83,13 +87,19 @@ $("setup").onsubmit = async e => {
         allow_download: true, // the button states the download size
       }),
     });
-    shown = ""; render(); poll();
+    shown = ""; render(); poll(); showStatus();
   } catch (error) { say("error", error.message); $("start").disabled = false; }
 };
+let cancelling = null, matching = null; // ids of files
 $("cancel").onclick = async () => {
-  $("cancel").disabled = true;
-  await api(`files/${current.id}/cancel`, { method: "POST" }).catch(e => say("error", e.message));
+  cancelling = current.id; matching = null; $("cancel").disabled = true;
+  try { await api(`files/${current.id}/cancel`, { method: "POST" }); }
+  catch (e) { cancelling = null; $("cancel").disabled = false; say("error", e.message); }
 };
+function showStatus() { // the button that started it can be far down the page
+  $("status").scrollIntoView({ block: "center" });
+  if (document.activeElement === document.body && !$("cancel").hidden) $("cancel").focus({ preventScroll: true });
+}
 let timer;
 function poll() {
   clearTimeout(timer);
@@ -99,7 +109,12 @@ function poll() {
     try {
       const job = await api("files/" + id);
       if (current?.id !== id) return;
+      const done = !BUSY.includes(job.status);
+      if (done && matching === id) { if (!job.error) dropDraft(id); matching = null; }
+      const focused = document.activeElement === $("cancel");
       current = job; render();
+      if (done && job.error) $("error").scrollIntoView({ block: "center" });
+      if (done && focused) $("play").focus({ preventScroll: true });
       if (!BUSY.includes(job.status)) { recent(); loadModels(); }
     } catch (e) { say("error", e.message); }
     poll();
@@ -111,13 +126,28 @@ function showFacts() {
   $("facts").textContent = [job.duration !== null && (job.audio ? `${clock(job.audio.length)} (${clock(job.duration)} before cuts)` : clock(job.duration)),
     size(job.size), job.status === "done" && job.seconds_taken && `transcribed in ${clock(job.seconds_taken)}`].filter(Boolean).join("  ·  ");
 }
+let announced = "";
+function announce(job) { // stages for screen readers, without every percentage
+  const key = job ? job.id + job.status : "";
+  if (key === announced) return;
+  const before = announced; announced = key;
+  if (job && (BUSY.includes(job.status) || before.startsWith(job.id))) $("announce").textContent = {
+    importing: "Reading the file", queued: "Waiting", downloading: "Downloading the speech model", loading: "Loading the speech model",
+    transcribing: "Transcribing", matching: "Matching your text to the audio", ready: "Ready to transcribe", done: job.error ? "Stopped" : "Finished" }[job.status] || "";
+}
+function showWarnings() {
+  $("warnings").replaceChildren(...(BUSY.includes(current.status) ? [] : current.warnings).map(text => {
+    const p = document.createElement("p"); p.className = "warning"; p.textContent = text; return p;
+  }));
+}
 function render() {
   const job = current;
+  announce(job);
   $("empty").hidden = !!job; $("current").hidden = !job;
   $("setup").hidden = !job?.id || job.duration === null;
   if (!job) { Timeline.open(null); return; }
   const busy = BUSY.includes(job.status);
-  $("start").disabled = busy;
+  $("start").disabled = busy; modelNote();
   $("name").textContent = job.name;
   showFacts();
   $("status").hidden = !busy;
@@ -135,11 +165,10 @@ function render() {
     if (["downloading", "transcribing", "matching"].includes(job.status)) $("bar").value = job.progress;
     else $("bar").removeAttribute("value");
     $("cancel").hidden = job.status === "importing" || job.status === "loading";
-  } else $("cancel").disabled = false;
+  } else if (cancelling === job.id) cancelling = null;
+  $("cancel").disabled = cancelling === job.id;
   say("error", job.error);
-  $("warnings").replaceChildren(...(busy ? [] : job.warnings).map(text => {
-    const p = document.createElement("p"); p.className = "warning"; p.textContent = text; return p;
-  }));
+  showWarnings();
   Timeline.open(job.duration === null ? null : job).catch(e => say("error", e.message));
   $("result").hidden = $("download").hidden = job.status !== "done";
   Cut.allow(job.status === "done");
@@ -147,7 +176,9 @@ function render() {
   $("removeScript").hidden = !job.has_script && !job.has_edits;
   if (job.status === "done" && shown !== job.id) {
     shown = job.id;
-    $("scriptBox").open = false; $("keyForm").hidden = $("replyForm").hidden = true;
+    project = {}; Editor.state(); $("saved").textContent = "";
+    $("scriptBox").open = !!job.error && draft(job.id) !== null; // a refused text is still there to correct
+    $("keyForm").hidden = $("replyForm").hidden = true;
     $("reply").value = ""; say("englishError", "");
     showCaptions(); fillScript();
   }
@@ -160,27 +191,40 @@ const query = () => {
     if ($(id).value !== "" && $(id).checkValidity()) values.set(id, $(id).value);
   return values;
 };
-async function showCaptions() {
-  const id = current.id, english = $("speech").value === "english";
+/* The sound that belongs to these captions, also when it was changed in another window. */
+async function syncSound(audio, at) {
+  if ((current.audio?.v ?? null) === (audio?.v ?? null)) return;
+  current.audio = audio;
+  if (at !== undefined) Timeline.goTo(at);
+  Cut.clear(); showFacts();
+  await Timeline.open(current);
+}
+let viewTicket = 0;
+async function showCaptions(view = query()) {
+  const id = current.id, english = view.get("speech") === "english", mine = ++viewTicket;
+  const none = english && !current.has_english; // then only the state of the edits is needed
+  if (none) view.set("speech", "spoken");
   $("modeBox").hidden = $("spokenOnly").hidden = $("scriptBox").hidden = english;
   $("englishBox").hidden = english || $("mode").value === "original";
-  $("englishPanel").hidden = !english || !!current.has_english;
-  $("download").disabled = english && !current.has_english;
+  $("englishPanel").hidden = !english || !none;
+  $("download").disabled = none;
   Editor.park(); rows = []; $("captions").replaceChildren(); relink();
-  if (english && !current.has_english) return;
   let data;
-  try { data = await api(`files/${id}/captions?${query()}`); }
+  try { data = await api(`files/${id}/captions?${view}`); }
   catch (e) { return say("error", e.message); }
-  if (current?.id !== id || english !== ($("speech").value === "english")) return;
+  if (current?.id !== id || mine !== viewTicket) return;
+  current.warnings = data.warnings; showWarnings();
+  if (none) { project = data; Editor.state(); return syncSound(data.audio).catch(e => say("error", e.message)); }
   say("outdated", data.outdated && "You changed the words after making these English captions. Remake them to include the changes.");
   $("remake").hidden = !data.outdated;
   if (english) { project = data; Editor.state(); }
   spliceCaptions({ ...data, at: 0, removed: rows.length });
   Words.suggest();
+  await syncSound(data.audio).catch(e => say("error", e.message));
 }
 /* Replaces some captions and leaves the rest of the page alone, so hours of text stay quick. */
 function spliceCaptions({ at, removed, captions, ...state }) {
-  const fresh = captions.map(captionRow), list = $("captions");
+  const fresh = captions.map(captionRow), list = $("captions"), focus = Editor.focused();
   Editor.park();
   const before = rows[at + removed]?.li || null;
   for (const row of rows.splice(at, removed, ...fresh)) row.li.remove();
@@ -189,7 +233,7 @@ function spliceCaptions({ at, removed, captions, ...state }) {
     part.append(...fresh.slice(i, i + 500).map(r => r.li)); list.insertBefore(part, before);
   }
   if (state.version && $("speech").value === "spoken") { project = state; Editor.state(); Words.suggest(); }
-  relink();
+  relink(); Editor.refocus(focus);
   if ($("scriptBox").open) fillScript();
 }
 function relink() {
@@ -220,6 +264,7 @@ function captionRow(c) {
 function wordButton(w, line) {
   const b = document.createElement("button"), notes = [];
   b.type = "button"; b.className = "word"; b.textContent = w.display;
+  if (/[\u0900-\u097F]/.test(w.display)) b.lang = "hi";
   if (w.change === "sound") { b.classList.add("sound"); notes.push("Spelled by sound"); }
   const timed = w.timing === "word" || w.timing === "manual";
   if (!timed) { b.classList.add("timing"); notes.push({ missing: "No timing for this word, only for its sentence", estimate: "Its time is a guess, because you added it" }[w.timing] || "Timing may be wrong"); }
@@ -234,7 +279,7 @@ function wordButton(w, line) {
   const item = { b, w, id: w.id, caption: line, text: w.display, timed: w.start !== null, start: w.start ?? line.start,
     end: w.end ?? line.end, doubtful: !timed, check: w.unsure || !timed || !!w.clipped };
   if (w.clipped) { b.classList.add("clipped"); notes.push("Part of this word was cut from the audio"); b.title = notes.join(". "); b.setAttribute("aria-label", `${w.display}. ${b.title}`); }
-  b.onclick = e => { if (Cut.pick(item, e.shiftKey)) return; Timeline.select(item); Timeline.playFrom(item.start); };
+  b.onclick = e => { if (Cut.pick(item, e.shiftKey)) return; Timeline.playFrom(item.start); Timeline.select(item); };
   b.ondblclick = () => { if (Cut.choosing) return; $("editText").focus(); $("editText").select(); };
   return item;
 }
@@ -242,49 +287,56 @@ $("next").onclick = () => {
   const from = words.indexOf(Timeline.selected);
   const item = words.find((w, i) => i > from && w.check) || words.find(w => w.check);
   Timeline.select(item);
-  item.b.closest("li").scrollIntoView({ block: "center" });
+  Timeline.reveal(item.b, true);
   item.b.focus({ preventScroll: true });
   Timeline.playOnly(item);
 };
 for (const id of ["speech", "mode", "english", "line_chars", "lines", "max_seconds", "pause"]) $(id).onchange = () => {
   remember();
-  if (current?.status === "done") { showCaptions(); if (id === "mode" || id === "english") fillScript(); }
+  if (current?.status !== "done") return;
+  const view = query(), job = current.id; // after the changes that are still being saved
+  Editor.next(() => { if (current?.id === job) return showCaptions(view); });
+  if (id === "mode" || id === "english") fillScript();
 };
 $("download").onclick = () => { location.href = `/api/files/${current.id}/srt?${query()}`; };
 
 /* ---- your own text ---- */
-let filled = "";
+// What was typed or pasted is kept per file until it has been matched.
+const draft = id => sessionStorage.getItem("draft:" + id), dropDraft = id => sessionStorage.removeItem("draft:" + id);
+$("scriptText").oninput = () => { try { sessionStorage.setItem("draft:" + current.id, $("scriptText").value); } catch { /* too long to keep */ } };
 async function fillScript() {
-  if ($("scriptText").value !== filled && $("scriptText").dataset.file === current.id) return; // keep typing
   const id = current.id;
+  if (draft(id) !== null) { if ($("scriptText").value !== draft(id)) $("scriptText").value = draft(id); return; }
   try {
     const { text } = await api(`files/${id}/text?${query()}`);
-    if (current?.id !== id) return;
-    $("scriptText").value = filled = text; $("scriptText").dataset.file = id;
+    if (current?.id === id && draft(id) === null) $("scriptText").value = text;
   } catch (e) { say("error", e.message); }
 }
 $("scriptBox").ontoggle = () => { if ($("scriptBox").open && current?.status === "done") fillScript(); };
 $("matchScript").onclick = async () => {
+  await Editor.flush();
   try {
     current = await post(`files/${current.id}/script`, { text: $("scriptText").value });
-    filled = $("scriptText").value; render(); poll();
+    matching = current.id; $("scriptText").oninput(); render(); poll(); showStatus();
   } catch (e) { say("error", e.message); }
 };
 $("removeScript").onclick = async () => {
+  await Editor.flush();
   try { current = await api(`files/${current.id}/script`, { method: "DELETE" }); } catch (e) { return say("error", e.message); }
-  filled = $("scriptText").value; shown = ""; render();
+  dropDraft(current.id); shown = ""; render();
 };
 
 /* ---- English ---- */
 $("remake").onclick = () => { $("englishPanel").hidden = false; $("remake").hidden = true; };
 async function english(work) {
-  const buttons = [...$("englishPanel").querySelectorAll("button")], id = current.id;
+  const buttons = [...$("englishPanel").querySelectorAll("button")], id = current.id, pressed = document.activeElement;
   say("englishError", ""); buttons.forEach(b => b.disabled = true);
   try {
     const job = await work(id);
     if (job && current?.id === id) { current = job; showCaptions(); }
   } catch (e) { say("englishError", e.message); }
   buttons.forEach(b => b.disabled = false); $("gemini").textContent = "Translate with Gemini";
+  if (document.activeElement === document.body && pressed?.offsetParent) pressed.focus({ preventScroll: true });
 }
 const askGemini = id => { $("gemini").textContent = "Translating..."; return post(`files/${id}/english`); };
 $("gemini").onclick = () => english(async id => {
@@ -299,8 +351,14 @@ $("keyForm").onsubmit = e => { e.preventDefault(); english(async id => {
   const job = await askGemini(id); $("keyForm").hidden = true; return job;
 }); };
 $("copyMessage").onclick = () => english(async id => {
-  const { text } = await api(`files/${id}/translation-message`);
-  await navigator.clipboard.writeText(text); $("replyForm").hidden = false; $("reply").focus();
+  const text = api(`files/${id}/translation-message`).then(answer => answer.text);
+  let copied = true;
+  // Started before waiting for the text, because Safari only allows copying right after a click.
+  try { await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then(t => new Blob([t], { type: "text/plain" })) })]); }
+  catch { const t = await text; await navigator.clipboard.writeText(t).catch(() => { copied = false; }); }
+  $("message").value = await text; $("messageBox").hidden = copied; $("replyForm").hidden = false;
+  $("replyLabel").textContent = (copied ? "Message copied. Paste it into ChatGPT" : "Paste the message into ChatGPT") + ", then paste the whole reply here";
+  if (copied) $("reply").focus(); else { $("message").focus(); $("message").select(); }
 });
 $("replyForm").onsubmit = e => { e.preventDefault(); english(id => post(`files/${id}/english`, { text: $("reply").value })); };
 
@@ -310,14 +368,26 @@ function remember() { for (const id of CHOICES) if ($(id).checkValidity()) local
 for (const id of CHOICES) if (localStorage.getItem(id)) $(id).value = localStorage.getItem(id);
 
 /* ---- earlier files ---- */
+let opening = 0;
+async function openFile(id) {
+  const mine = ++opening;
+  await Editor.flush(); // changes of the file that is open are saved first
+  let job;
+  try { job = await api("files/" + id); } catch (e) { return say(current ? "error" : "uploadError", e.message); }
+  if (mine !== opening) return;
+  say("uploadError", ""); current = job; shown = ""; render(); recent(); poll();
+  if ($("current").getBoundingClientRect().top > innerHeight * .6) $("current").scrollIntoView(); // one column
+}
 async function recent() {
-  const files = await api("files");
+  const files = await api("files").catch(e => { say("uploadError", e.message); return null; });
+  if (!files) return;
+  const focused = $("recent").contains(document.activeElement);
   $("recentBox").hidden = !files.length;
   $("recent").replaceChildren(...files.map(job => {
     const li = document.createElement("li"), open = document.createElement("button"), remove = document.createElement("button");
     open.className = "open"; open.textContent = open.title = job.name;
     open.setAttribute("aria-current", job.id === current?.id);
-    open.onclick = () => { current = job; shown = ""; render(); recent(); poll(); };
+    open.onclick = () => openFile(job.id);
     remove.textContent = "Delete"; remove.setAttribute("aria-label", "Delete " + job.name);
     remove.onclick = async () => {
       if (!confirm(`Delete "${job.name}" and its transcript from this app? Your original file is not affected.`)) return;
@@ -327,5 +397,6 @@ async function recent() {
     };
     li.append(open, remove); return li;
   }));
+  if (focused) ($("recent").querySelector("[aria-current=true]") || $("file")).focus({ preventScroll: true });
 }
 addEventListener("load", () => loadModels().then(recent).catch(e => say("uploadError", e.message)));

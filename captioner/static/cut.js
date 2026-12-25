@@ -19,12 +19,13 @@ const Cut = (() => {
     return word.end - word.start - lost < LEAST ? "all" : lost > LEAST ? "part" : "";
   }
   function paint() {
-    for (const b of marked) b.classList.remove("chosen", "partly");
+    for (const b of marked) { b.classList.remove("chosen", "partly"); b.removeAttribute("aria-pressed"); }
     marked = [];
     const area = plan ? [plan.start, plan.end] : range;
+    if (!area && first) { first.b.classList.add("chosen"); marked.push(first.b); }
     if (area) for (const w of words) {
       const what = fate(w, area);
-      if (what) { w.b.classList.add(what === "all" ? "chosen" : "partly"); marked.push(w.b); }
+      if (what) { w.b.classList.add(what === "all" ? "chosen" : "partly"); w.b.setAttribute("aria-pressed", "true"); marked.push(w.b); }
     }
     band?.remove(); doomed?.remove(); band = doomed = null;
     if (!Timeline.ready || Timeline.original) return;
@@ -42,8 +43,8 @@ const Cut = (() => {
     $("cutBar").hidden = !allowed || (!choosing && !range);
     $("choose").setAttribute("aria-pressed", choosing); $("wave").classList.toggle("choosing", choosing);
     $("cutHelp").hidden = !!range; $("cutTools").hidden = !range; $("cutAsk").hidden = !plan; $("cutActions").hidden = !!plan;
-    if (first && !range) $("cutHelp").textContent = `Starts at "${first.text}". Now click the last word.`;
-    else $("cutHelp").textContent = "Drag over the waveform, or click the first and then the last word.";
+    const help = first && !range ? `Starts at "${first.text}". Now choose the last word.` : "Drag over the waveform, or choose the first and then the last word.";
+    if ($("cutHelp").textContent !== help) $("cutHelp").textContent = help;
     say("cutError", "");
     paint();
     if (!range) return;
@@ -93,6 +94,8 @@ const Cut = (() => {
     $(id).onchange = () => {
       const value = Editor.seconds($(id).value), next = [...range];
       if (value !== null) next[side] = value;
+      const wrong = value === null || next[0] >= next[1] || next[1] > Timeline.length + .001;
+      $(id).toggleAttribute("aria-invalid", wrong);
       if (value === null || next[0] >= next[1] || next[1] > Timeline.length + .001) {
         $(id).value = full(range[side]);
         return say("cutError", value === null ? "Write times like 0:12.50 or 1:02:03.250." : "The selection has to start before it ends, inside the recording.");
@@ -122,17 +125,23 @@ const Cut = (() => {
     $("cutApply").disabled = true; $("player").pause();
     await Editor.send({ type: "cut", how, start, end });
     $("cutApply").disabled = false;
+    if (document.activeElement === document.body) ($("cutAsk").hidden || $("cutBar").hidden ? $("choose") : $("cutApply")).focus({ preventScroll: true });
   };
   $("cutPlay").onclick = () => Timeline.playParts([range]);
   $("cutHear").onclick = () => {
     const before = [Math.max(0, plan.start - 1.5), plan.start], after = [plan.end, Math.min(Timeline.length, plan.end + 1.5)];
     Timeline.playParts([before, after].filter(([a, b]) => b - a > .02));
   };
-  $("cutClear").onclick = clear;
+  $("cutClear").onclick = () => { clear(); $("choose").focus({ preventScroll: true }); };
   $("choose").onclick = () => { if (choosing) clear(); else { choosing = true; first = null; draw(); } };
   addEventListener("keydown", e => {
-    if (!allowed || e.target.closest("input, textarea, select, #editor")) return;
-    if (e.key === "Escape" && (plan || range || choosing)) { e.preventDefault(); if (plan) { plan = null; draw(); } else clear(); }
+    const inTimes = e.key === "Escape" && e.target.closest("#cutTools");
+    if (!allowed || (!inTimes && e.target.closest("input, textarea, select, #editor"))) return;
+    if (e.key === "Escape" && (plan || range || choosing)) {
+      e.preventDefault(); const inside = $("cutBar").contains(e.target);
+      if (plan) { plan = null; draw(); } else clear();
+      if (inside) (range ? $("cutDelete") : $("choose")).focus({ preventScroll: true });
+    }
     if ((e.key === "Delete" || e.key === "Backspace") && range && !plan) { e.preventDefault(); ask("delete"); }
   });
 
