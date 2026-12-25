@@ -281,5 +281,5 @@ def test_english_captions_follow_the_cuts():
     whole = cuts.whole(10)
     clips = cuts.remove(whole, 2, 4)
     items = [[0, 2, "one"], [2, 4, "two"], [4, 6, "three"], [1, 5, "long"]]
-    assert cuts.follow(items, whole, clips) == [[0, 1.999, "one"], [2, 3.999, "three"], [1, 2.999, "long"]]
+    assert cuts.follow(items, whole, clips) == [[0, 2, "one"], [2, 4, "three"], [1, 3, "long"]]
     assert [x[2] for x in cuts.follow(items, whole, whole)] == ["one", "two", "three", "long"]

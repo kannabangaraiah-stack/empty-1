@@ -72,3 +72,9 @@ progress{width:100%;height:10px;margin-top:10px;accent-color:var(--accent)}
 /* Little height: the selection moves to the bottom, so that the words stay visible in between. */
 @media(max-height:800px),(max-width:800px){.stage:has(#cutBar:not([hidden])){& .follow,& .zoom,& .picked{display:none}& .cutbar{position:fixed;inset:auto 0 0;margin:0;border-radius:8px 8px 0 0;background:var(--card);max-height:45vh;overflow:auto;box-shadow:0 -4px 16px rgba(0,0,0,.18)}}.work:has(#cutBar:not([hidden])){padding-bottom:45vh}}
 @media(max-height:600px){.stage:has(#cutBar:not([hidden])){& .editbar,& .transport label:not(#listenBox){display:none}& #cutTools:has(#cutAsk:not([hidden]))>.line{display:none}}}
+
+.take{width:min(640px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;border:1px solid var(--edge);border-radius:10px;padding:20px 24px;background:var(--card);color:var(--ink)}.take::backdrop{background:rgba(0,0,0,.45)}
+.take p{margin:8px 0}.take .say{font-size:22px;line-height:1.4;font-weight:600;overflow-wrap:anywhere}.take .line{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:10px 0}.take .last{justify-content:flex-end;margin-bottom:0}.soft{color:var(--soft);font-weight:400;font-size:15px}
+.take canvas{width:100%;height:48px;display:block}.take #takeCheck,.take #takeListBox{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}.stop{background:var(--bad);border-color:var(--bad);color:var(--card);font-weight:600}.level{display:flex;gap:10px;align-items:center;font-variant-numeric:tabular-nums}.level meter{width:180px;height:16px}
+.state{font-size:14px;border:1px solid var(--edge);border-radius:4px;padding:1px 6px}.state.used{background:var(--accent);border-color:var(--accent);color:var(--on)}.state.rejected{color:var(--bad);border-color:var(--bad)}
+.take .decide{position:sticky;bottom:-20px;background:var(--card);padding:10px 0;margin:0;border-top:1px solid var(--line)}

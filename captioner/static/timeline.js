@@ -23,17 +23,21 @@ const Timeline = (() => {
 
   /* ---- edited and original sound ----
      Words are timed in the edited sound. While the original plays, times are translated. */
+  let outline = []; // a hundred values a second
   let clips = null, original = false; // clips: kept parts of the original, in seconds
   function toAudio(time) {
     if (!original || !clips) return time;
-    let at = 0;
-    for (const [s, e] of clips) { if (time < at + e - s) return s + time - at; at += e - s; }
-    return clips[clips.length - 1][1];
+    let at = 0, last = 0; // last: where the original goes on; a new recording is not in it
+    for (const [s, e, take] of clips) { if (time < at + e - s) return take ? last : s + time - at; at += e - s; if (!take) last = e; }
+    return last;
   }
   function fromAudio(time) { // null: this part was cut
     if (!original || !clips) return time;
     let at = 0;
-    for (const [s, e] of clips) { if (time < s) return null; if (time < e) return at + time - s; at += e - s; }
+    for (const [s, e, take] of clips) {
+      if (!take) { if (time < s) return null; if (time < e) return at + time - s; }
+      at += e - s;
+    }
     return null;
   }
 
@@ -66,7 +70,7 @@ const Timeline = (() => {
     duration = sound === "original" || !job.audio ? job.duration : job.audio.length;
     let loudest = 1;
     for (const b of bytes) if (b > loudest) loudest = b;
-    const peaks = Float32Array.from(bytes, b => b / loudest);
+    const peaks = Float32Array.from(bytes, b => b / loudest); outline = bytes;
     wave?.destroy(); mark = null;
     audio.src = `/api/files/${job.id}/audio${which}`;
     audio.playbackRate = Number($("speed").value);
@@ -88,9 +92,13 @@ const Timeline = (() => {
   }
   function place(band, from, to) { band.style.left = from / duration * 100 + "%"; band.style.width = (to - from) / duration * 100 + "%"; }
   function showRemoved() {
-    if (!original || !clips) return;
+    if (!clips) return;
     let at = 0;
-    for (const [s, e] of [...clips, [duration, duration]]) { if (s > at + .001) shade(at, s, { background: "rgba(200,40,30,.3)" }); at = e; }
+    if (!original) { // new recordings in blue
+      for (const [s, e, take] of clips) { if (take) shade(at, at + e - s, { background: "rgba(31,111,214,.2)" }); at += e - s; }
+      return;
+    }
+    for (const [s, e] of [...clips.filter(c => !c[2]), [duration, duration]]) { if (s > at + .001) shade(at, s, { background: "rgba(200,40,30,.3)" }); at = e; }
   }
   $("listen").onchange = () => {
     nextPosition = fromAudio(audio.currentTime); // read before switching
@@ -221,6 +229,7 @@ const Timeline = (() => {
 
   const api = {
     open, select, playFrom, playOnly, playParts, full, reveal, onselect: null, hooks, shade, place,
+    outline: (from, to) => [...outline.slice(Math.floor(from * 100), Math.max(Math.ceil(to * 100), Math.floor(from * 100) + 1))],
     goTo(time) { nextPosition = time; }, // where the next sound starts
     timeAt(x) { const box = wave.getWrapper().getBoundingClientRect(); return Math.min(duration, Math.max(0, (x - box.left) / box.width * duration)); },
     nudgeScroll(x) { const box = $("wave").getBoundingClientRect(); const by = x < box.left + 24 ? -12 : x > box.right - 24 ? 12 : 0; if (by) wave.setScroll(wave.getScroll() + by); },

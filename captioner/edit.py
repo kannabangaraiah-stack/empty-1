@@ -12,6 +12,7 @@ from itertools import groupby
 
 from . import captions, cuts, script
 from .align import similar, sound
+from .config import SAMPLE_RATE
 
 # Below this the word is marked for checking. The model is overconfident in Hindi. Measured
 # on test speech, these mark 4-8% of words, and catch about half of English but a fifth of
@@ -63,6 +64,8 @@ def _decorate(word, mode, english):
     marks = edited(word)
     if word.get("checked") or "added" in marks or "text" in marks:
         unsure = False
+    elif word.get("take"):  # from a new recording: always worth a look
+        unsure = True
     elif "source" in word:  # matched from the user's own text: mark only real differences
         unsure = word["doubt"]
     else:
@@ -265,6 +268,14 @@ class Editor:
         self.words[i] = {k: v for k, v in {**self.words[i], "checked": True}.items() if k != "clipped"}
         return f"Mark {self.words[i]['text']} as right"
 
+    def do_approve(self, op):
+        """The whole caption is right."""
+        ids = self.groups[self.caption(op["id"])[0]]["ids"]
+        for i, w in enumerate(self.words):
+            if w["id"] in ids and (w.get("take") or w.get("clipped")):
+                self.words[i] = {k: v for k, v in {**w, "checked": True}.items() if k != "clipped"}
+        return "Mark caption as right"
+
     def do_delete(self, op):
         i = self.at(op["id"])
         word = self.words.pop(i)
@@ -459,20 +470,25 @@ class Editor:
         return "Change caption time"
 
     # ---- sound
-    def do_cut(self, op):
+    def _part(self, op):
+        """(start, end, the first word after it)"""
         if op.get("start") is None or op.get("end") is None:
             raise EditError("Select a part of the audio first.")
         a, b = max(0, round(op["start"], 3)), round(op["end"], 3)
         if b >= self.duration - .0015:
             b = self.duration
         if b - a < .01:
-            raise EditError("This selection is too short to remove.")
-        if self.duration - (b - a) < .1:
-            raise EditError("This would remove the whole recording.")
+            raise EditError("This selection is too short.")
         first = len(self.words)
         while first and (self.words[first - 1]["within"][0] if self.words[first - 1]["start"] is None
                          else self.words[first - 1]["start"]) >= b:
             first -= 1
+        return a, b, first
+
+    def do_cut(self, op):
+        a, b, first = self._part(op)
+        if self.duration - (b - a) < .1:
+            raise EditError("This would remove the whole recording.")
         self.ripple = (first, round(a - b, 3)) if first < len(self.words) else None
         self.words = [w for w in (cuts.cut_word(w, a, b) for w in self.words) if w]
         left = {w["id"] for w in self.words}
@@ -481,6 +497,58 @@ class Editor:
         self.clips = cuts.remove(self.clips, a, b)
         what = {"before": "Trim before", "after": "Trim after"}.get(op.get("how"), "Delete audio")
         return f"{what}: {clock(a)} to {clock(b)} ({b - a:.2f} s)"
+
+    def do_take(self, op):
+        """A new recording in the place of a part. The old words go with the old sound; the
+        words recognised in the new recording come in, marked for checking."""
+        a, b, first = self._part(op)
+        s, e = round(op["use_start"], 3), round(op["use_end"], 3)
+        if s < 0 or e > op["duration"] + .001 or e - s < .1:
+            raise EditError("Choose at least 0.1 seconds inside the new recording.")
+        lasts = round(e - s, 3)
+        by = round(lasts - (b - a), 3)
+        self.ripple = (first, by) if first < len(self.words) and by else None
+        before, after = [], []
+        for w in self.words:
+            start, end = w["within"] if w["start"] is None else (w["start"], w["end"])
+            if start >= b:
+                after.append(cuts.shift(w, by))
+            elif end <= a and start < a:
+                before.append(w)
+            elif start == end or not (left := cuts.cut_word(w, a, b)):
+                continue
+            elif start < a:
+                before.append({**left, "end": min(left["end"], a)} if left["start"] is not None else left)
+            else:
+                after.append(cuts.shift(left, lasts))
+        fresh, seg = [], max((w["seg"] for w in self.words), default=0)
+        for segment in cuts.take_segments(op["segments"], s, e, a):
+            seg += 1
+            for w in segment["words"]:
+                within = {"within": [segment["start"], segment["end"]]} if w["start"] is None else {}
+                fresh.append({"id": self.next_id, **w, "language": segment["language"], "seg": seg,
+                              "take": op["take"], **within})
+                self.next_id += 1
+        old = {w["id"]: w for w in self.words}
+        kept = {w["id"] for w in before + after if not (w.get("clipped") and not old[w["id"]].get("clipped"))}
+        early = {w["id"] for w in before}
+        left, right, loose = [], [], set()
+        for g in self.groups:
+            sides = {i in early for i in g["ids"]}
+            if len(sides) == 1 and all(i in kept for i in g["ids"]):
+                (left if sides == {True} else right).append(g)
+            else:  # the selection ran through this caption
+                loose.update(g["ids"])
+        self.words = before + fresh + after
+        loose.update(w["id"] for w in fresh)
+        rules, mode, english = self.options
+        between = [_decorate(w, mode, english) for w in self.words if w["id"] in loose]
+        made = [{"ids": [w["id"] for w in c["words"]]} for c in captions.group(_segments(between), rules)]
+        self.groups = [cuts.cut_group(g, a, b) for g in left] + made + [cuts.shift(g, by) for g in right]
+        self.clips = cuts.replace(self.clips, a, b, [
+            round(s * SAMPLE_RATE), round(e * SAMPLE_RATE),
+            {"take": op["take"], "gain": op["gain"], "fade": op["fade"]}])
+        return f"Re-record: {clock(a)} to {clock(b)}, new part lasts {lasts:.2f} s"
 
     def do_regroup(self, op):
         self.groups, self.manual = [], False

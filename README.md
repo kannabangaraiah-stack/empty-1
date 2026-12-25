@@ -36,7 +36,18 @@ The first start needs the internet to install its parts. FFmpeg is included.
    last word. **Delete selection**, **Trim before** and **Trim after** ask first and let you
    hear the result. The gap closes and later captions move along. Your original stays
    untouched, and **Listen to: Original** plays it with the removed parts in red.
-7. Choose how Hindi is written, then press **Download SRT**.
+7. To say one line again, click a word in it and press **Re-record this caption**, or select any
+   part of the audio and press **Re-record selection**. Press **Record**, speak, press **Stop**.
+   **Play the take** plays your recording, and **Hear it in place** plays it with the speech around
+   it. Correct the text if needed, then choose **Keep this take** or **Try again**. Nothing changes
+   until you keep a take. Later words and captions move to fit, the new words are marked for
+   checking, and Undo brings the old line back. **Sound and language** has the part to use, the
+   blend at the joins, volume matching and the spoken language.
+8. Choose how Hindi is written, then press **Download SRT**.
+
+**Microphone:** the browser asks for permission the first time. The app listens only between
+**Record** and **Stop**, and recordings stay on this computer. Use the same microphone, in the same
+place and room, as the first recording: matching the volume cannot hide a different sound.
 
 **My words:** a list of names, places, brands and spellings. It guides the speech model, and the
 app suggests changes where it may have misheard one. It never changes a word by itself.
@@ -81,7 +92,7 @@ by Hamzakhan27, licensed CC BY-SA 4.0. The others are OpenAI Whisper models, run
 
 ## Where files are kept
 
-Imported files and transcripts are in `data/`, and models are in `models/`. **Delete** in the app
+Imported files, transcripts and every take you record, also rejected ones, are in `data/`, and models are in `models/`. **Delete** in the app
 removes the app's copy, never your original.
 
 ## For developers

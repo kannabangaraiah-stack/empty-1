@@ -270,7 +270,8 @@ function wordButton(w, line) {
   if (!timed) { b.classList.add("timing"); notes.push({ missing: "No timing for this word, only for its sentence", estimate: "Its time is a guess, because you added it" }[w.timing] || "Timing may be wrong"); }
   if (w.edited.length) { b.classList.add("edited"); notes.push(w.edited.includes("added") ? "Added by you" : `Corrected by you (${w.edited.join(" and ")})`); }
   if (w.was) notes.push("Recognised as: " + w.was);
-  if (w.unsure && w.source) { b.classList.add("unsure"); notes.push("In your text, but hard to hear in the audio"); }
+  if (w.unsure && w.take) { b.classList.add("unsure"); notes.push("From your new recording, so please check it"); }
+  else if (w.unsure && w.source) { b.classList.add("unsure"); notes.push("In your text, but hard to hear in the audio"); }
   else if (w.unsure) { b.classList.add("unsure"); notes.push(`Only ${Math.round(w.confidence * 100)}% sure of this word`); }
   if (w.change) notes.push("Original spelling: " + w.text);
   b.title = notes.join(". ");

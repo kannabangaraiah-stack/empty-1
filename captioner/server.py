@@ -6,14 +6,15 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, unquote, urlparse
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import captions, cuts, edit, models, translate, vocabulary
+from . import captions, cuts, edit, media, models, translate, vocabulary
 from .config import DATA_DIR
 from .jobs import Jobs
+from .takes import FADES, WORKING
 
 STATIC = Path(__file__).parent / "static"
 LOCAL_NAMES = {"127.0.0.1", "localhost", "testserver"}
@@ -30,7 +31,7 @@ class Place(BaseModel):
 
 class Operation(BaseModel):
     type: Literal["text", "check", "delete", "insert", "replace", "restore", "time", "shift",
-                  "split", "merge", "move", "bounds", "cut", "regroup", "undo", "redo", "ignore"]
+                  "split", "merge", "move", "bounds", "cut", "take", "approve", "regroup", "undo", "redo", "ignore"]
     id: int = -1
     text: str = Field("", max_length=200)
     where: Literal["before", "after"] = "after"
@@ -39,6 +40,11 @@ class Operation(BaseModel):
     start: float | None = Field(None, allow_inf_nan=False)
     end: float | None = Field(None, allow_inf_nan=False)
     by: float = Field(0, ge=-5, le=5)
+    take: str = Field("", max_length=20)
+    use_start: float | None = Field(None, allow_inf_nan=False)  # the part of the take to use
+    use_end: float | None = Field(None, allow_inf_nan=False)
+    fade: int = Field(20, ge=FADES[0], le=FADES[1])  # thousandths of a second
+    match: bool = True
     items: list[Place] = Field([], max_length=5000)
 
 
@@ -51,6 +57,12 @@ class Entry(BaseModel):
     kind: Literal["name", "place", "brand", "misheard", "spelling"]
     text: str = Field(min_length=1, max_length=80)
     heard: list[str] = Field([], max_length=20)
+
+
+class TakeRequest(BaseModel):
+    text: str | None = Field(None, max_length=5000)
+    language: Literal["auto", "en", "hi", "mixed"] | None = None
+    rejected: bool | None = None
 
 
 class StartRequest(BaseModel):
@@ -252,6 +264,80 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         old = show(job, before, options)
         at, out, put = edit.difference(old, show(job, after, options))
         return plain_json({**state(job, after), "at": at, "removed": len(out), "captions": put})
+
+    # ---- new recordings of single lines
+    def find_take(take_id: str, request: Request, job=Depends(find)):
+        take = request.app.state.jobs.takes.find(job, take_id)
+        if not take:
+            raise HTTPException(404, "This recording is no longer there.")
+        return take
+
+    @app.get("/api/files/{job_id}/takes")
+    def list_takes(request: Request, job=Depends(find), options=Depends(view)):
+        return {"takes": request.app.state.jobs.takes.show(job, options)}
+
+    @app.post("/api/files/{job_id}/takes")
+    async def add_take(request: Request, job=Depends(find),
+                       language: Literal["auto", "en", "hi", "mixed"] = "mixed"):
+        load(request, job)
+        takes, size = request.app.state.jobs.takes, 0
+        source = takes.new_file(job)
+        try:
+            with open(source, "wb") as out:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 200_000_000:
+                        raise HTTPException(413, "This recording is too long. Record one line at a time.")
+                    await asyncio.to_thread(out.write, chunk)
+            if not size:
+                raise HTTPException(422, "The browser recorded nothing. Check your microphone and try again.")
+            replaces = unquote(request.headers.get("x-replaces", ""))[:500]
+            take = await asyncio.to_thread(takes.add, job, source, language, replaces)
+        except BaseException as e:
+            for left in (source, source.with_suffix(".wav")):
+                left.unlink(missing_ok=True)
+            if isinstance(e, media.MediaError):
+                raise HTTPException(422, "This recording could not be used. " + str(e)
+                                    if "minutes" not in str(e) else str(e))
+            if isinstance(e, OSError):
+                raise HTTPException(507, "The recording could not be saved. Your disk may be full.")
+            raise
+        return {"id": take["id"]}
+
+    @app.post("/api/files/{job_id}/takes/{take_id}")
+    def change_take(body: TakeRequest, request: Request, job=Depends(find), take=Depends(find_take),
+                    options=Depends(view)):
+        store = request.app.state.jobs
+        if body.rejected is not None:
+            store.takes.update(job, take, rejected=body.rejected)
+        if body.text is None and body.language is None:
+            return {"ok": True}
+        if take["status"] in WORKING:
+            raise HTTPException(409, "Please wait until the words of this recording are recognised.")
+        if body.text is not None:
+            try:
+                store.takes.correct(job, take, body.text, options)
+            except edit.EditError as e:
+                raise HTTPException(422, str(e))
+        else:
+            store.takes.update(job, take, language=body.language, status="waiting", error=None)
+            store.later(job, take)
+        return {"ok": True}
+
+    @app.get("/api/files/{job_id}/takes/{take_id}/audio")
+    def take_audio(request: Request, job=Depends(find), take=Depends(find_take)):
+        return FileResponse(request.app.state.jobs.takes.folder(job) / f"{take['id']}.wav", media_type="audio/wav")
+
+    @app.get("/api/files/{job_id}/takes/{take_id}/preview")
+    def take_preview(request: Request, start: float, end: float, job=Depends(find), take=Depends(find_take),
+                     use_start: float | None = None, use_end: float | None = None,
+                     fade: int = Query(20, ge=FADES[0], le=FADES[1]), match: bool = True):
+        op = Operation(type="take", take=take["id"], start=start, end=end, use_start=use_start, use_end=use_end,
+                       fade=fade, match=match).model_dump()
+        try:
+            return Response(request.app.state.jobs.takes.preview(job, op), media_type="audio/wav")
+        except edit.EditError as e:
+            raise HTTPException(422, str(e))
 
     @app.get("/api/files/{job_id}/suggestions")
     def suggestions(request: Request, job=Depends(find), options=Depends(view)):

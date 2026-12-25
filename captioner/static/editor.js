@@ -19,7 +19,7 @@ const Editor = (() => {
   };
 
   /* ---- sending changes, strictly one after another ---- */
-  const TIMED = ["cut", "time", "bounds"]; // these mean a moment in the sound that is open now
+  const TIMED = ["cut", "take", "time", "bounds"]; // these mean a moment in the sound that is open now
   function next(work) {
     waiting++;
     queue = queue.then(work).catch(e => say("error", e.message)).finally(() => { waiting--; });
@@ -44,16 +44,17 @@ const Editor = (() => {
         current.has_edits = true;
         current.warnings = result.warnings; showWarnings();
         if (view.get("speech") === "spoken") spliceCaptions(result);
-        await syncSound(result.audio, op.type === "cut" ? op.start : undefined);
+        await syncSound(result.audio, op.type === "cut" || op.type === "take" ? op.start : undefined);
         if (view.get("speech") !== "spoken") await showCaptions(view);
         $("saved").textContent = "All changes saved";
         if (op.type === "undo" || op.type === "redo") showPlace(result);
+        return true;
       } catch (e) {
         $("saved").textContent = "Not saved";
         if (e.status === 409) await showCaptions();
         if (item && e.status) fill();
         else if (item) known.text = item.w.display; // not reached: keep what was typed, to try again
-        say(op.type === "cut" ? "cutError" : item && !panel.hidden ? "editError" : "error", e.message);
+        say(op.type === "take" ? "takeError" : op.type === "cut" ? "cutError" : item && !panel.hidden ? "editError" : "error", e.message);
       }
     });
   }
@@ -101,12 +102,14 @@ const Editor = (() => {
     put("capStart", time(c.start)); put("capEnd", time(c.end));
     $("earlier").disabled = $("later").disabled = w.start === null;
     $("asIs").hidden = !w.unsure && !w.clipped;
+    $("allRight").hidden = !w.take || !words.some(x => x.caption === c && x.w.take && x.w.unsure);
     $("putBack").hidden = !w.edited.some(e => e !== "added");
     const old = [];
     if (w.was) old.push(`recognised as "${w.was}"`);
     if (w.was_time && w.was_time[0] !== null) old.push(`first timed ${time(w.was_time[0])} to ${time(w.was_time[1])}`);
     if (w.added) old.push("added by you" + (w.timing === "estimate" ? ", and its time is only a guess" : ""));
     if (w.clipped) old.push("part of this word was cut from the audio, so listen and correct or delete it");
+    if (w.take) old.push("from your new recording");
     if (w.spell) old.push(`your Roman spelling of "${w.text}"`);
     $("editNote").textContent = old.length ? old.join("; ").replace(/^./, x => x.toUpperCase()) + "." : "";
     $("remember").hidden = !w.was || w.was === w.text;
@@ -159,6 +162,11 @@ const Editor = (() => {
   click("addBefore", () => insert("before")); click("addAfter", () => insert("after"));
   click("deleteWord", () => send({ type: "delete", ...forItem() }));
   click("asIs", () => send({ type: "check", ...forItem() }));
+  click("allRight", () => send({ type: "approve", ...forItem() }));
+  click("again", () => { // the whole caption, from its first to its last word
+    const line = words.filter(x => x.caption === item.caption), a = Math.min(...line.map(x => x.start)), b = Math.max(...line.map(x => x.end));
+    if (b - a >= .01) Take.open(a, b); else say("editError", "This caption has no length yet. Set its times first.");
+  });
   click("putBack", () => send({ type: "restore", ...forItem() }));
   click("earlier", () => send({ type: "shift", by: -.05, ...forItem() }));
   click("later", () => send({ type: "shift", by: .05, ...forItem() }));

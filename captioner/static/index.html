@@ -114,6 +114,7 @@
               <button id="cutDelete" type="button">Delete selection</button>
               <button id="cutBefore" type="button" title="Remove everything before the selection">Trim before selection</button>
               <button id="cutAfter" type="button" title="Remove everything after the selection">Trim after selection</button>
+              <button id="cutRecord" type="button" title="Say this part again and put it in its place">Re-record selection</button>
             </div>
             <div id="cutAsk" class="ask" hidden>
               <p id="cutText"></p>
@@ -244,6 +245,8 @@
             </div>
             <h3>Caption</h3>
             <div class="line">
+              <button id="again" type="button" title="Say this caption again and put it in its place">Re-record this caption</button>
+              <button id="allRight" type="button">Whole caption is right</button>
               <button id="split" type="button">Split before this word</button>
               <button id="moveUp" type="button" title="Together with any words before it in this caption">Move word up</button>
               <button id="moveDown" type="button" title="Together with any words after it in this caption">Move word down</button>
@@ -262,10 +265,48 @@
     </div>
   </section>
 </main>
+<dialog id="takeBox" class="take" aria-labelledby="takeTitle">
+  <h2 id="takeTitle">Re-record this part</h2>
+  <p id="takeLine" class="say"></p>
+  <div class="line"><canvas id="oldWave" aria-hidden="true"></canvas></div>
+  <div class="line"><button id="takeOld" type="button">Play what is there now</button><span id="takeTimes" class="soft"></span></div>
+  <p id="takeHelp" class="soft">Press Record and say the line. Your browser asks for the microphone the first time: choose Allow. The app listens only between Record and Stop, and the recording stays on this computer.</p>
+  <div class="line">
+    <button id="takeRecord" type="button" class="primary">Record</button>
+    <button id="takeStop" type="button" class="stop" hidden>Stop</button>
+    <button id="takeSave" type="button" class="primary" hidden>Save it again</button>
+    <span id="takeLevelBox" class="level" hidden><meter id="takeLevel" min="0" max="1" aria-label="Loudness"></meter> <span id="takeTime"></span></span>
+  </div>
+  <p id="takeStatus" role="status"></p>
+  <p id="takeError" class="error" role="alert" hidden></p>
+  <div id="takeCheck" hidden>
+    <h3><span id="takeName"></span> <span id="takeFacts" class="soft"></span></h3>
+    <p id="takeLoud" class="warning" hidden></p>
+    <canvas id="newWave" aria-hidden="true"></canvas>
+    <div class="line"><button id="takePlay" type="button">Play the take</button><button id="takeHear" type="button">Hear it in place</button></div>
+    <label class="field">What you said <textarea id="takeText" rows="2"></textarea></label>
+    <p id="takeNote" class="soft" role="status"></p>
+    <details><summary>Sound and language</summary>
+      <div class="sizes">
+        <label class="field">Use from <input id="takeFrom" type="text" inputmode="decimal" autocomplete="off"></label>
+        <label class="field">Use to <input id="takeTo" type="text" inputmode="decimal" autocomplete="off"></label>
+        <label class="field">Blend at the joins <select id="takeFade"><option value="5">Shortest</option><option value="20" selected>Short</option><option value="50">Medium</option><option value="100">Long</option></select></label>
+        <label class="field">Language spoken <select id="takeLanguage"><option value="mixed">Hinglish (mixed)</option><option value="auto">Detect automatically</option><option value="hi">Hindi</option><option value="en">English</option></select></label>
+      </div>
+      <label class="check"><input id="takeMatch" type="checkbox" checked> Match the volume of the speech around it</label>
+    </details>
+    <p id="takeLength" class="soft"></p>
+    <div class="line decide"><button id="takeKeep" type="button" class="primary">Keep this take</button><button id="takeAgain" type="button">Try again</button></div>
+  </div>
+  <div id="takeListBox" hidden><h3>All takes</h3><ul id="takeList" class="plain"></ul></div>
+  <div class="line last"><button id="takeClose" type="button">Close</button></div>
+  <audio id="takePlayer"></audio>
+</dialog>
 <script src="vendor/wavesurfer.min.js"></script>
 <script src="timeline.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
 <script src="cut.js"></script>
+<script src="record.js"></script>
 </body>
 </html>

@@ -8,6 +8,7 @@ data/<id>/
   transcript.json   raw words and timings exactly as recognised, never changed
   script.json       your own text matched to the audio, if you added it
   edits.json        the words and captions with your corrections, and the undo steps
+  takes.json, takes/  new recordings of single lines, see takes.py
   english.json      English captions, if you made them
   job.json          name, status and settings
 """
@@ -23,6 +24,7 @@ import uuid
 
 from . import align, cuts, edit, engines, media, models, transcribe
 from .config import DATA_DIR, SAMPLE_RATE
+from .takes import Takes
 
 REPLACED = "This replaced the earlier text. Press Undo to bring it back."
 BUSY = ("importing", "queued", "downloading", "loading", "transcribing", "matching")
@@ -52,6 +54,7 @@ class Jobs:
         self._cancel = {}
         self._lock = threading.RLock()
         self.items = {}
+        self.takes = Takes(self)
         self._open = None  # (file id, project): the one being edited stays in memory
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._restore()
@@ -157,6 +160,8 @@ class Jobs:
             doc = self.project(job)
             if doc is None or doc["version"] != version:
                 return doc, None
+            if op["type"] == "take":
+                op = self.takes.operation(job, op)
             new = edit.apply(doc, op, options, job["duration"])
             if new is not doc:
                 audio = self._audio(job, new["clips"])
@@ -170,6 +175,8 @@ class Jobs:
                                          "Your disk may be full.")
                 if job.get("audio") != audio:  # last: it can always be worked out from the project
                     self.update(job, audio=audio)
+                if op["type"] == "take":
+                    self.takes.update(job, self.takes.find(job, op["take"]), accepted=True, rejected=False)
                 if new is not doc and REPLACED in job["warnings"]:  # Undo now means something else
                     self.update(job, warnings=[w for w in job["warnings"] if w != REPLACED])
             return doc, new
@@ -187,7 +194,7 @@ class Jobs:
         folder = self.folder(job["id"])
         path = folder / f"edited-{version}.wav"
         if not path.exists():
-            media.render(folder / "audio.wav", clips, path)
+            media.render(folder / "audio.wav", clips, path, folder / "takes")
         if not path.with_suffix(".bin").exists():
             media.make_peaks(path, path.with_suffix(".bin"))
         for old in sorted(folder.glob("edited-*.wav"), key=lambda p: p.stat().st_mtime)[:-2]:
@@ -228,7 +235,8 @@ class Jobs:
                 return []
             text = self.read(job, name)
             if name == "transcript":  # made from the whole recording
-                text = cuts.cut_transcript(text, old["clips"], cuts.whole(job["duration"])[0][1])
+                text = cuts.cut_transcript(text, old["clips"], cuts.whole(job["duration"])[0][1],
+                                           self.takes.texts(job))
             self._save_project(job, edit.replace_all(old, text, label))
             return [REPLACED]
 
@@ -300,8 +308,12 @@ class Jobs:
             job.pop("script_text", None)
             self.update(job, status="queued", settings=settings, error=None, warnings=[],
                         progress=0)
-        self._queue.put((job, cancelled))
+        self._queue.put((job, cancelled, None))
         return True
+
+    def later(self, job, take):
+        """Recognise a new recording as soon as the worker is free."""
+        self._queue.put((job, None, take))
 
     def match_script(self, job, text):
         with self._lock:
@@ -309,7 +321,7 @@ class Jobs:
                 return False
             self._cancel[job["id"]] = cancelled = threading.Event()
             self.update(job, status="queued", error=None, progress=0, script_text=text)
-        self._queue.put((job, cancelled))
+        self._queue.put((job, cancelled, None))
         return True
 
     def cancel(self, job):
@@ -322,7 +334,10 @@ class Jobs:
 
     def _work(self):
         while True:
-            job, cancelled = self._queue.get()
+            job, cancelled, take = self._queue.get()
+            if take:
+                self._read_take(job, take)
+                continue
             with self._lock:
                 if cancelled.is_set():
                     continue  # cancelled while waiting
@@ -342,6 +357,32 @@ class Jobs:
                     message = "There was not enough memory. Choose a lighter model."
                 self._stopped(job, f"Transcription stopped: {message}")
 
+    def _read_take(self, job, take):
+        if self.items.get(job["id"]) is not job or take["status"] != "waiting":
+            return
+        try:
+            self.takes.recognise(job, take)
+        except Exception as e:
+            log.exception("reading a take failed")
+            try:
+                self.takes.update(job, take, status="unread",
+                                  error=f"The words could not be recognised: {e}. Type what you said.")
+            except OSError:  # the file was deleted meanwhile, or the disk is full
+                take["status"] = "unread"
+
+    def engine_for(self, job):
+        """The model that made this file's text, else any that is here. Never downloads."""
+        made_by = (self.read(job, "transcript") or {}).get("model")
+        here = [m for m in (made_by, *models.BY_ID) if m in models.BY_ID and models.is_downloaded(m)]
+        return self._load(here[0]) if here else None
+
+    def _load(self, model_id):
+        if self._engine_model != model_id:
+            self._engine = self._engine_model = None  # free memory first
+            self._engine = self._create_engine(model_id)
+            self._engine_model = model_id
+        return self._engine
+
     def _stopped(self, job, error=None):
         """An earlier finished transcript is still there, so keep showing it."""
         finished = (self.folder(job["id"]) / "transcript.json").exists()
@@ -353,7 +394,7 @@ class Jobs:
         transcript, clips = self.read(job, "transcript"), self.project(job)["clips"]
         whole = cuts.whole(job["duration"])
         if clips != whole:
-            transcript = cuts.cut_transcript(transcript, clips, whole[0][1])
+            transcript = cuts.cut_transcript(transcript, clips, whole[0][1], self.takes.texts(job))
         segments, notes = align.run(self._engine, audio, job["script_text"], transcript,
                                     lambda fraction: job.update(progress=fraction), cancelled)
         if cancelled.is_set():
@@ -378,9 +419,7 @@ class Jobs:
                 return
         if self._engine_model != model_id:
             self.update(job, status="loading", progress=0)
-            self._engine = self._engine_model = None  # free memory first
-            self._engine = self._create_engine(model_id)
-            self._engine_model = model_id
+            self._load(model_id)
         self.update(job, status="matching" if matching else "transcribing", progress=0,
                     started=time.time())
         if matching:

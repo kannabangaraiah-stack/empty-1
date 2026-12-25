@@ -150,5 +150,5 @@ const Cut = (() => {
   Timeline.hooks.onlisten = original => { clear(); $("choose").disabled = original || !allowed; };
   return { pick, clear, words: (a, b) => { first = null; span(a, b); },
     allow(yes) { if (yes !== allowed) { allowed = yes; clear(); } $("choose").hidden = !yes; $("choose").disabled = !yes || Timeline.original; },
-    get choosing() { return choosing; } };
+    get range() { return range && [...range]; }, get choosing() { return choosing; } };
 })();
