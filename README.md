@@ -43,7 +43,15 @@ The first start needs the internet to install its parts. FFmpeg is included.
    until you keep a take. Later words and captions move to fit, the new words are marked for
    checking, and Undo brings the old line back. **Sound and language** has the part to use, the
    blend at the joins, volume matching and the spoken language.
-8. Choose how Hindi is written, then press **Download SRT**.
+8. Choose how Hindi is written, then press **Export audio and captions**. It makes an M4A, an MP3
+   if you want one, the SRT and a file with the time of every word. In Chrome and Edge, **Save all
+   to a folder** lets you choose the place. **Download SRT** gives only the captions.
+
+**Exports:** all files come from one version of the project, and the audio is made again from your
+original file in full quality. The app then reads the finished files back and checks that sound
+and captions match, also after cuts and re-recorded lines. Some video editors shift M4A or MP3
+sound by a few hundredths of a second, so look at the first and last caption there too. If you
+edit after exporting, export again. The time file is described in [docs/word-data.md](docs/word-data.md).
 
 **Microphone:** the browser asks for permission the first time. The app listens only between
 **Record** and **Stop**, and recordings stay on this computer. Use the same microphone, in the same

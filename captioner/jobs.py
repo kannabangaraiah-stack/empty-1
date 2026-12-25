@@ -9,6 +9,7 @@ data/<id>/
   script.json       your own text matched to the audio, if you added it
   edits.json        the words and captions with your corrections, and the undo steps
   takes.json, takes/  new recordings of single lines, see takes.py
+  export-*/         the newest finished files, see exports.py
   english.json      English captions, if you made them
   job.json          name, status and settings
 """
@@ -24,6 +25,7 @@ import uuid
 
 from . import align, cuts, edit, engines, media, models, transcribe
 from .config import DATA_DIR, SAMPLE_RATE
+from .exports import Exports
 from .takes import Takes
 
 REPLACED = "This replaced the earlier text. Press Undo to bring it back."
@@ -54,7 +56,7 @@ class Jobs:
         self._cancel = {}
         self._lock = threading.RLock()
         self.items = {}
-        self.takes = Takes(self)
+        self.takes, self.exports = Takes(self), Exports(self)
         self._open = None  # (file id, project): the one being edited stays in memory
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._restore()
@@ -67,6 +69,8 @@ class Jobs:
     def _restore(self):
         for left in [*DATA_DIR.glob("*.tmp"), *DATA_DIR.glob("*/*.tmp")]:
             left.unlink(missing_ok=True)  # the app was stopped while writing these
+        for left in DATA_DIR.glob("*/making-*"):
+            shutil.rmtree(left, ignore_errors=True)  # an export that was not finished
         for path in DATA_DIR.glob("*/job.json"):
             if (path.parent / "deleted").exists():
                 shutil.rmtree(path.parent, ignore_errors=True)

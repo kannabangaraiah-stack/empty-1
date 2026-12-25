@@ -76,8 +76,9 @@ const Editor = (() => {
     return active === document.body ? null : { active, word: word?.id ?? (panel.contains(active) ? item?.id : row?.items[0]?.id) };
   }
   function refocus(was) {
-    if (!was || document.activeElement !== document.body) return;
     const usable = b => b?.isConnected && !b.disabled && b.offsetParent;
+    // A button that was just switched off still counts as focused, until the browser drops it.
+    if (!was || usable(document.activeElement)) return;
     [was.active, words.find(w => w.id === was.word)?.b, item?.b, $("undo"), $("redo"), $("play")].find(usable)?.focus({ preventScroll: true });
   }
   function attach(next) {

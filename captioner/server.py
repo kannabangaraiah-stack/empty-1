@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import captions, cuts, edit, media, models, translate, vocabulary
 from .config import DATA_DIR
-from .jobs import Jobs
+from .jobs import BUSY, Jobs
 from .takes import FADES, WORKING
 
 STATIC = Path(__file__).parent / "static"
@@ -63,6 +63,13 @@ class TakeRequest(BaseModel):
     text: str | None = Field(None, max_length=5000)
     language: Literal["auto", "en", "hi", "mixed"] | None = None
     rejected: bool | None = None
+
+
+class ExportRequest(BaseModel):
+    version: str
+    audio: list[Literal["m4a", "mp3"]] = Field(["m4a"], max_length=2)
+    kbps: Literal[128, 192, 256] = 192
+    json_data: bool = True
 
 
 class StartRequest(BaseModel):
@@ -412,6 +419,16 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         translate.save_key("".join(body.text.split()))
         return has_key()
 
+    def old_english(request, job, project):
+        """The words were changed after the English captions were made."""
+        english = request.app.state.jobs.read(job, "english")
+        source = english.get("source")
+        if source is None:
+            return False
+        # whole lines that were cut do not make the others wrong
+        source = cuts.follow(source, english.get("clips") or project["clips"], project["clips"])
+        return " ".join(x[2] for x in source) != " ".join(x[2] for x in to_translate(request, job))
+
     @app.get("/api/files/{job_id}/captions")
     def get_captions(request: Request, job=Depends(find), options=Depends(view),
                      speech: Literal["spoken", "english"] = "spoken"):
@@ -419,12 +436,7 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         project = load(request, job)
         made.update(state(job, project))
         if speech == "english":
-            english = request.app.state.jobs.read(job, "english")
-            source = english.get("source")
-            if source is not None:  # whole lines that were cut do not make the others wrong
-                source = cuts.follow(source, english.get("clips") or project["clips"], project["clips"])
-                made["outdated"] = " ".join(x[2] for x in source) != \
-                    " ".join(x[2] for x in to_translate(request, job))
+            made["outdated"] = old_english(request, job, project)
         return plain_json(made)
 
     @app.get("/api/files/{job_id}/srt")
@@ -435,6 +447,55 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         return Response(text.encode("utf-8"), media_type="application/x-subrip; charset=utf-8",
                         headers={"Content-Disposition":
                                  f"attachment; filename*=UTF-8''{quote(name, safe='')}"})
+
+    # ---- the finished files
+    @app.get("/api/files/{job_id}/export")
+    def get_export(request: Request, job=Depends(find)):
+        return request.app.state.jobs.exports.show(job)
+
+    @app.post("/api/files/{job_id}/export")
+    def start_export(body: ExportRequest, request: Request, job=Depends(find), options=Depends(view),
+                     speech: Literal["spoken", "english"] = "spoken"):
+        store = request.app.state.jobs
+        with store._lock:  # one moment: words, captions, edit list and sound
+            if job["status"] in BUSY:
+                raise HTTPException(409, "Please wait until this file is finished.")
+            project = load(request, job)
+            if project["version"] != body.version:
+                raise HTTPException(409, "This file was changed in another window. Close this, check the "
+                                         "captions and export again.")
+            lines = make(request, job, options, speech)
+            if not lines:
+                raise HTTPException(422, "There are no captions to export.")
+            words, notes = edit.decorated(project, options), []
+            if speech == "english" and old_english(request, job, project):
+                notes.append("You changed the words after making the English captions, so these may be out of date.")
+            unsure = sum(w["unsure"] or w["timing"] not in ("word", "manual") or bool(w.get("clipped")) for w in words)
+            if unsure and speech == "spoken":
+                notes.append(f"{unsure} of {len(words)} words are still marked as worth checking.")
+            snapshot = {"revision": project["version"], "clips": project["clips"], "words": words,
+                        "captions": [dict(c) for c in lines], "speech": speech, "options": options, "notes": notes,
+                        "manual": project["manual"], "view": request.url.query,
+                        "model": (store.read(job, "transcript") or {}).get("model"),
+                        "sound": media.open_audio(store.sound(job))}
+        wanted = {"audio": body.audio, "kbps": body.kbps, "json": body.json_data}
+        if not store.exports.start(job, snapshot, wanted):
+            raise HTTPException(409, "An export of this file is already being made.")
+        return store.exports.show(job)
+
+    @app.delete("/api/files/{job_id}/export")
+    def stop_export(request: Request, job=Depends(find)):
+        request.app.state.jobs.exports.cancel(job)
+        return {"ok": True}
+
+    @app.get("/api/files/{job_id}/export/{export_id}/{kind}")
+    def get_export_file(export_id: str, kind: Literal["m4a", "mp3", "srt", "json"], request: Request,
+                        job=Depends(find)):
+        found = request.app.state.jobs.exports.file(job, export_id, kind)
+        if not found or not found[0].exists():
+            raise HTTPException(404, "This export was replaced by a newer one.")
+        types = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "srt": "application/x-subrip", "json": "application/json"}
+        return FileResponse(found[0], media_type=types[kind], filename=found[1])
 
     app.mount("/", StaticFiles(directory=STATIC, html=True))
     return app

@@ -170,7 +170,7 @@ function render() {
   say("error", job.error);
   showWarnings();
   Timeline.open(job.duration === null ? null : job).catch(e => say("error", e.message));
-  $("result").hidden = $("download").hidden = job.status !== "done";
+  $("result").hidden = $("download").hidden = $("exportOpen").hidden = job.status !== "done";
   Cut.allow(job.status === "done");
   if (busy) shown = "";
   $("removeScript").hidden = !job.has_script && !job.has_edits;
@@ -207,7 +207,7 @@ async function showCaptions(view = query()) {
   $("modeBox").hidden = $("spokenOnly").hidden = $("scriptBox").hidden = english;
   $("englishBox").hidden = english || $("mode").value === "original";
   $("englishPanel").hidden = !english || !none;
-  $("download").disabled = none;
+  $("download").disabled = $("exportOpen").disabled = none;
   Editor.park(); rows = []; $("captions").replaceChildren(); relink();
   let data;
   try { data = await api(`files/${id}/captions?${view}`); }
@@ -242,7 +242,7 @@ function relink() {
   const check = words.filter(w => w.check).length, mine = words.filter(w => w.w.edited.length).length;
   $("reviewText").textContent = !words.length ? "" : (check ? `${check} of ${words.length} words are worth checking` : "No uncertain words")
     + (mine ? `. ${mine} corrected by you.` : "");
-  $("next").hidden = !check; $("download").disabled = !rows.length;
+  $("next").hidden = !check; $("download").disabled = $("exportOpen").disabled = !rows.length;
 }
 function captionRow(c) {
   const li = document.createElement("li"), time = document.createElement("button"), p = document.createElement("p");

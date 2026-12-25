@@ -74,6 +74,10 @@ def _decorate(word, mode, english):
     return {**word, "display": text, "change": change, "unsure": unsure, "edited": marks}
 
 
+def decorated(doc, options):
+    return [_decorate(w, *options[1:]) for w in doc["words"]]
+
+
 def _inside(shown_captions, clips):
     """No caption may last longer than the sound."""
     return captions.fit(shown_captions, cuts.length(clips)) if clips else shown_captions

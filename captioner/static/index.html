@@ -71,7 +71,7 @@
     <div id="current" hidden>
       <div class="title">
         <div><h2 id="name"></h2><p id="facts"></p></div>
-        <button id="download" class="primary" hidden>Download SRT</button>
+        <div class="line"><button id="download" hidden>Download SRT</button><button id="exportOpen" class="primary" type="button" hidden>Export audio and captions</button></div>
       </div>
       <p id="announce" class="unseen" role="status"></p>
       <div id="status" class="status" hidden>
@@ -161,7 +161,7 @@
         </div>
         <p id="fixed" class="fixed" hidden>You arranged captions by hand, so they stay where you put them. Caption size now only changes how text wraps.
           <button id="regroup" type="button">Arrange all captions again</button></p>
-        <p id="cutNote" class="fixed" hidden>These captions fit the edited audio, not the original file.</p>
+        <p id="cutNote" class="fixed" hidden>These captions fit the edited audio, not the original file. Export audio and captions saves both.</p>
         <p id="outdated" class="warning" hidden></p>
         <button id="remake" type="button" class="remake" hidden>Remake English captions</button>
         <div id="englishPanel" class="panel" hidden>
@@ -302,11 +302,43 @@
   <div class="line last"><button id="takeClose" type="button">Close</button></div>
   <audio id="takePlayer"></audio>
 </dialog>
+<dialog id="exportBox" class="take" aria-labelledby="exportTitle">
+  <h2 id="exportTitle">Export audio and captions</h2>
+  <p id="exportText" class="soft"></p>
+  <fieldset id="exportChoices">
+    <legend class="unseen">What to make</legend>
+    <div class="line"><strong>Audio</strong>
+      <label><input type="checkbox" name="exportAudio" value="m4a" checked> M4A (AAC)</label>
+      <label><input type="checkbox" name="exportAudio" value="mp3"> MP3</label>
+      <label>Quality <select id="exportQuality"><option value="128">Smaller file (128 kbps)</option><option value="192" selected>High (192 kbps)</option><option value="256">Highest (256 kbps)</option></select></label></div>
+    <div class="line"><strong>Captions</strong> <span>SRT, always included</span></div>
+    <div class="line"><strong>For AI tools</strong> <label><input type="checkbox" id="exportJson" checked> Time of every word (JSON)</label></div>
+  </fieldset>
+  <div class="line"><button id="exportMake" type="button" class="primary">Make the files</button></div>
+  <div id="exportBusy" hidden><p id="exportStage" role="status"></p><progress id="exportBar" max="1" aria-label="Progress"></progress>
+    <div class="line"><button id="exportStop" type="button">Cancel</button></div></div>
+  <p id="exportError" class="error" role="alert" hidden></p>
+  <div id="exportDone" class="part" hidden>
+    <p id="exportOld" class="warning" hidden></p>
+    <p id="exportVerdict" role="status"></p>
+    <dl><dt>Audio lasts</dt><dd id="exportLength"></dd><dt>Last caption ends</dt><dd id="exportLast"></dd></dl>
+    <div id="exportNotes"></div>
+    <ul id="exportFiles" class="plain"></ul>
+    <div class="line"><button id="exportFolder" type="button" class="primary">Save all to a folder</button></div>
+    <p id="exportWhere" class="soft" hidden>Files go to your browser's download folder. To choose the place each time, switch on "Ask where to save each file" in the browser's settings, or use Chrome or Edge.</p>
+    <p id="exportSaved" class="good" role="status" hidden></p>
+    <div id="exportListen"><p id="exportListenName" class="soft"></p><audio id="exportPlayer" controls preload="metadata" aria-labelledby="exportListenName"></audio></div>
+    <details id="exportChecksBox"><summary>What was checked</summary><ul id="exportChecks" class="plain"></ul>
+      <p class="soft">The finished audio was read back and compared with the timeline of the captions. Some video editors shift M4A or MP3 sound by up to about 0.05 seconds, so also look at the first and the last caption in your editor.</p></details>
+  </div>
+  <div class="line last"><button id="exportClose" type="button">Close</button></div>
+</dialog>
 <script src="vendor/wavesurfer.min.js"></script>
 <script src="timeline.js"></script>
 <script src="app.js"></script>
 <script src="editor.js"></script>
 <script src="cut.js"></script>
 <script src="record.js"></script>
+<script src="export.js"></script>
 </body>
 </html>

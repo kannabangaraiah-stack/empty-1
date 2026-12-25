@@ -148,6 +148,10 @@ class Takes:
             if not segments:
                 return self.update(job, take, status="unread", segments=[], pieces=[],
                                    error="No words were recognised in this recording. Type what you said.")
+        if typed:  # so that nothing later claims the model heard these
+            heard = {w["text"] for s in take["segments"] for w in s["words"] if not w.get("typed")}
+            for w in (w for s in segments for w in s["words"] if w["text"] not in heard):
+                w["typed"] = True
         take.pop("typed", None)
         self.update(job, take, status="ready", segments=segments, pieces=pieces, error=note)
 
