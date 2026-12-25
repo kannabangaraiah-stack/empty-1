@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from captioner import jobs as jobs_module
-from captioner import models, transcribe, translate
+from captioner import media, models, transcribe, translate
 from captioner.engines import Engine, RawSegment, RawWord
 from captioner.media import ffmpeg_path
 from captioner.server import create_app
@@ -252,3 +252,29 @@ def test_failed_transcription_keeps_the_file(client, tmp_path, monkeypatch):
     monkeypatch.setattr(FakeEngine, "transcribe", working)
     begin(client, job)  # the same file works on the next try, without importing again
     assert wait(client, job, "done")["error"] is None
+
+
+def test_playback_and_waveform_share_the_transcribed_sound(client, tmp_path):
+    # one second of silence, then two of sound
+    data = make(tmp_path / "a.mp3", "-af", "adelay=1000", source="sine=frequency=300:duration=2")
+    job = wait(client, send(client, data, "a.mp3"), "ready")
+    url = f"/api/files/{job['id']}"
+    sound = client.get(url + "/audio").content
+    assert sound[:4] == b"RIFF" and (len(sound) - 44) / 32000 == job["duration"]
+    peaks = client.get(url + "/peaks").content
+    assert abs(len(peaks) - job["duration"] * 100) <= 1
+    first = next(i for i, p in enumerate(peaks) if p > 5)
+    assert abs(first - 100) <= 3
+    folder = jobs_module.DATA_DIR / job["id"]
+    assert (media.open_audio(folder / "audio.wav") == np.frombuffer(sound[44:], np.int16)).all()
+
+
+def test_files_from_the_first_version_still_open(client, tmp_path):
+    job = wait(client, send(client, make(tmp_path / "a.wav")), "ready")
+    folder = jobs_module.DATA_DIR / job["id"]
+    (folder / "audio.pcm").write_bytes((folder / "audio.wav").read_bytes()[44:])
+    (folder / "audio.wav").unlink()
+    (folder / "peaks.bin").unlink()
+    jobs_module.Jobs(lambda m: FakeEngine())
+    assert client.get(f"/api/files/{job['id']}/audio").status_code == 200
+    assert client.get(f"/api/files/{job['id']}/peaks").status_code == 200

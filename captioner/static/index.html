@@ -61,7 +61,26 @@
       </div>
       <p id="error" class="error" role="alert" hidden></p>
       <div id="warnings"></div>
-      <audio id="player" controls preload="metadata" hidden></audio>
+      <audio id="player" preload="metadata"></audio>
+      <div id="stage" class="stage" hidden>
+        <div id="wave" class="wave" role="slider" tabindex="0" aria-label="Position in the recording" aria-valuemin="0"></div>
+        <div class="transport">
+          <button id="play" type="button" class="primary">Play</button>
+          <button id="stop" type="button">Stop</button>
+          <output id="clock" class="clock"></output>
+          <label>Speed <select id="speed">
+            <option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="1" selected>1x</option>
+            <option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option>
+          </select></label>
+          <span class="zoom">
+            <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
+            <input id="zoom" type="range" min="0" max="100" value="0" aria-label="Zoom">
+            <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
+          </span>
+          <label class="follow"><input id="follow" type="checkbox" checked> Follow along</label>
+        </div>
+        <p id="picked" class="picked" role="status"></p>
+      </div>
 
       <div id="result" hidden>
         <div class="controls">
@@ -128,13 +147,15 @@
         <p class="legend"><span class="unsure">wavy</span> not sure of the word
           <span class="timing">dashed</span> not sure of the timing
           <span class="sound">dotted</span> spelled by sound
-          <span class="hint">Click a word to hear it.</span></p>
+          <span class="hint">Click a word to play from there. Space plays and pauses.</span></p>
         </div>
         <ol id="captions"></ol>
       </div>
     </div>
   </section>
 </main>
+<script src="vendor/wavesurfer.min.js"></script>
+<script src="timeline.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

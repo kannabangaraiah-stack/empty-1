@@ -2,8 +2,8 @@
 
 data/<id>/
   source.*          your original file, never changed
-  audio.pcm         sound prepared for the model
-  preview.mp3       sound for playback in the page
+  audio.wav         the sound everything is timed against: transcribed and played
+  peaks.bin         outline for the waveform
   transcript.json   raw words and timings exactly as recognised, never changed
   script.json       your own text matched to the audio, if you added it
   english.json      English captions, if you made them
@@ -60,6 +60,9 @@ class Jobs:
                 has_transcript = (path.parent / "transcript.json").exists()
                 job.update(status="done" if has_transcript else "ready",
                            error="The app closed before this finished. Start it again.")
+            if job["duration"] is not None and (path.parent / "audio.pcm").exists():
+                self._prepare(path.parent)  # imported with an earlier version
+                (path.parent / "preview.mp3").unlink(missing_ok=True)
             self.items[job["id"]] = job
 
     def update(self, job, **changes):
@@ -98,11 +101,17 @@ class Jobs:
         self.update(job)
         return job
 
+    @staticmethod
+    def _prepare(folder):
+        media.wrap_as_wav(folder / "audio.pcm", folder / "audio.wav")
+        media.make_peaks(folder / "audio.wav", folder / "peaks.bin")
+        (folder / "audio.pcm").unlink()
+
     def import_file(self, job):
         folder = self.folder(job["id"])
         try:
             duration = media.extract_audio(folder / job["source"], folder / "audio.pcm")
-            media.make_preview(folder / "audio.pcm", folder / "preview.mp3")
+            self._prepare(folder)
             self.update(job, status="ready", duration=duration)
         except media.MediaError as e:
             self.update(job, status="error", error=str(e))
@@ -167,7 +176,7 @@ class Jobs:
         self.update(job, status="done" if finished else "ready", error=error, progress=0)
 
     def _match(self, job, cancelled):
-        audio = media.open_audio(self.folder(job["id"]) / "audio.pcm")
+        audio = media.open_audio(self.folder(job["id"]) / "audio.wav")
         transcript = self.read(job, "transcript")
         segments, notes = align.run(self._engine, audio, job["script_text"], transcript,
                                     lambda fraction: job.update(progress=fraction), cancelled)
@@ -195,7 +204,7 @@ class Jobs:
                     started=time.time())
         if matching:
             return self._match(job, cancelled)
-        audio = media.open_audio(self.folder(job["id"]) / "audio.pcm")
+        audio = media.open_audio(self.folder(job["id"]) / "audio.wav")
 
         segments, pieces, warnings = transcribe.run(
             self._engine, audio, job["settings"]["language"], job["settings"]["vocabulary"],

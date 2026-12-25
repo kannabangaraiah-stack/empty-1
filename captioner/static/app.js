@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const BUSY = ["importing", "queued", "downloading", "loading", "transcribing", "matching"];
-let current = null, models = [], shown = "", words = [], target = -1, stopAt = null, playingWord = null;
+let current = null, models = [], shown = "", words = [];
 
 async function api(path, options) {
   let response;
@@ -109,7 +109,7 @@ function render() {
   const job = current;
   $("empty").hidden = !!job; $("current").hidden = !job;
   $("setup").hidden = !job?.id || job.duration === null;
-  if (!job) return;
+  if (!job) { Timeline.open(null); return; }
   const busy = BUSY.includes(job.status);
   $("start").disabled = busy;
   $("name").textContent = job.name;
@@ -135,10 +135,7 @@ function render() {
   $("warnings").replaceChildren(...(busy ? [] : job.warnings).map(text => {
     const p = document.createElement("p"); p.className = "warning"; p.textContent = text; return p;
   }));
-  const audio = job.duration !== null ? `/api/files/${job.id}/audio` : "";
-  $("player").hidden = !audio;
-  if (audio && $("player").getAttribute("src") !== audio) $("player").src = audio;
-  if (!audio) { $("player").removeAttribute("src"); $("player").load(); }
+  Timeline.open(job.duration === null ? null : job).catch(e => say("error", e.message));
   $("result").hidden = $("download").hidden = job.status !== "done";
   if (busy) shown = "";
   $("removeScript").hidden = !job.has_script;
@@ -163,30 +160,34 @@ async function showCaptions() {
   $("englishBox").hidden = english || $("mode").value === "original";
   $("englishPanel").hidden = !english || !!current.has_english;
   $("download").disabled = english && !current.has_english;
-  $("captions").replaceChildren();
+  words = []; $("captions").replaceChildren(); Timeline.show([], []);
   if (english && !current.has_english) return;
   let data;
   try { data = await api(`files/${id}/captions?${query()}`); }
   catch (e) { return say("error", e.message); }
   if (current?.id !== id) return;
-  words = []; target = -1; playingWord = null;
+  words = []; const lines = [];
   $("captions").replaceChildren(...data.captions.map(c => {
-    const li = document.createElement("li"), time = document.createElement("time"), p = document.createElement("p");
+    const li = document.createElement("li"), time = document.createElement("button"), p = document.createElement("p");
+    const line = { b: li, start: c.start, end: c.end };
+    time.type = "button"; time.className = "time";
     time.textContent = `${clock(c.start)}.${Math.floor(c.start * 10 % 10)} - ${clock(c.end)}.${Math.floor(c.end * 10 % 10)}`;
-    if (!c.words.length) c.lines.forEach((line, i) => p.append(...(i ? [document.createElement("br")] : []), line));
-    let left = c.lines[0].split(" ").length, line = 0;
+    time.title = "Play this caption"; time.onclick = () => Timeline.playFrom(c.start);
+    if (!c.words.length) c.lines.forEach((text, i) => p.append(...(i ? [document.createElement("br")] : []), text));
+    let left = c.lines[0].split(" ").length, row = 0;
     c.words.forEach(w => {
-      if (left <= 0 && line + 1 < c.lines.length) { p.append(document.createElement("br")); left = c.lines[++line].split(" ").length; }
+      if (left <= 0 && row + 1 < c.lines.length) { p.append(document.createElement("br")); left = c.lines[++row].split(" ").length; }
       left -= w.display.split(" ").length;
-      p.append(wordButton(w, c), " ");
+      p.append(wordButton(w, line), " ");
     });
-    li.append(time, p); return li;
+    li.append(time, p); lines.push(line); return li;
   }));
+  Timeline.show(words, lines);
   const check = words.filter(w => w.check).length;
   $("reviewText").textContent = !words.length ? "" : check ? `${check} of ${words.length} words are worth checking` : "No uncertain words";
   $("next").hidden = !check; $("download").disabled = !data.captions.length;
 }
-function wordButton(w, caption) {
+function wordButton(w, line) {
   const b = document.createElement("button"), notes = [];
   b.type = "button"; b.className = "word"; b.textContent = w.display;
   if (w.change === "sound") { b.classList.add("sound"); notes.push("Spelled by sound"); }
@@ -196,33 +197,20 @@ function wordButton(w, caption) {
   if (w.change) notes.push("Original spelling: " + w.text);
   b.title = notes.join(". ");
   if (b.title) b.setAttribute("aria-label", `${w.display}. ${b.title}`);
-  const item = { b, start: w.start ?? caption.start, end: w.end ?? caption.end, check: w.unsure || w.timing !== "word" };
+  // timed: false means only the sentence has real times, so the word itself is never lit up.
+  const item = { b, text: w.display, timed: w.start !== null, start: w.start ?? line.start,
+    end: w.end ?? line.end, doubtful: w.timing === "uncertain", check: w.unsure || w.timing !== "word" };
   words.push(item);
-  b.onclick = () => play(item);
+  b.onclick = () => { Timeline.select(item); Timeline.playFrom(item.start); };
   return b;
 }
-function play(item) {
-  const player = $("player");
-  player.currentTime = Math.max(0, item.start - .15);
-  stopAt = Math.max(item.end, item.start + .4) + .15;
-  player.play().catch(() => {});
-}
-$("player").ontimeupdate = () => {
-  const t = $("player").currentTime;
-  if (stopAt !== null && t >= stopAt) { stopAt = null; $("player").pause(); }
-  const now = words.find(w => t >= w.start && t < w.end);
-  if (now === playingWord) return;
-  playingWord?.b.classList.remove("playing"); now?.b.classList.add("playing"); playingWord = now;
-};
 $("next").onclick = () => {
-  words[target]?.b.classList.remove("target");
-  let next = words.findIndex((w, i) => i > target && w.check);
-  if (next < 0) next = words.findIndex(w => w.check);
-  target = next;
-  words[target].b.classList.add("target");
-  words[target].b.scrollIntoView({ block: "center" });
-  words[target].b.focus({ preventScroll: true });
-  play(words[target]);
+  const from = words.indexOf(Timeline.selected);
+  const item = words.find((w, i) => i > from && w.check) || words.find(w => w.check);
+  Timeline.select(item);
+  item.b.closest("li").scrollIntoView({ block: "center" });
+  item.b.focus({ preventScroll: true });
+  Timeline.playOnly(item);
 };
 for (const id of ["speech", "mode", "english", "line_chars", "lines", "max_seconds", "pause"]) $(id).onchange = () => {
   remember();

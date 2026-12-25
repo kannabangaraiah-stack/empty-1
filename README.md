@@ -24,7 +24,10 @@ The first start needs the internet to install its parts. FFmpeg is included.
    actually said it, then press **Match to audio**. The app finds the time of every word again.
    This is the best way to get accurate Hinglish captions.
 3. Press **Next word to check** to hear the doubtful words.
-4. Choose how Hindi is written, then press **Download SRT**.
+4. Click any word to play from there. The waveform, the clock and the highlighted word always
+   show the same moment. Drag the waveform to move, use **+** and **-** to zoom, and press
+   Space to play or pause.
+5. Choose how Hindi is written, then press **Download SRT**.
 
 **English captions:** set **Captions** to **English**, then either
 
@@ -60,7 +63,8 @@ After the download, transcription works offline.
 
 The Hinglish specialist uses [Duolect](https://huggingface.co/Hamzakhan27/duolect-hinglish-turbo-ct2)
 by Hamzakhan27, licensed CC BY-SA 4.0. The others are OpenAI Whisper models, run with
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper).
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper). The waveform is drawn by
+[wavesurfer.js](https://wavesurfer.xyz), BSD 3-Clause, which is included in the app.
 
 ## Where files are kept
 

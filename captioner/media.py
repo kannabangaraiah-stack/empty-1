@@ -2,11 +2,16 @@
 import re
 import shutil
 import subprocess
+import wave
 from pathlib import Path
 
 import numpy as np
 
 from .config import SAMPLE_RATE
+
+
+PEAKS_PER_SECOND = 100
+WAV_HEADER = 44  # bytes before the sound in the files written here
 
 
 class MediaError(Exception):
@@ -41,17 +46,32 @@ def extract_audio(source: Path, target: Path) -> float:
     return size / 2 / SAMPLE_RATE
 
 
-def make_preview(pcm: Path, target: Path) -> None:
-    """A small file every browser can play, whatever format was imported."""
-    subprocess.run(
-        [ffmpeg_path(), "-hide_banner", "-nostdin", "-y", "-f", "s16le", "-ar",
-         str(SAMPLE_RATE), "-ac", "1", "-i", str(pcm), "-c:a", "libmp3lame", "-b:a", "64k",
-         str(target)], capture_output=True, check=True)
+def wrap_as_wav(pcm: Path, target: Path) -> None:
+    """The master timeline. The model reads this file and the page plays it, so a word's
+    time means exactly the same moment in both."""
+    with wave.open(str(target), "wb") as out, open(pcm, "rb") as sound:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(SAMPLE_RATE)
+        out.setnframes(pcm.stat().st_size // 2)
+        while chunk := sound.read(1 << 20):
+            out.writeframesraw(chunk)
 
 
-def open_audio(pcm: Path) -> np.ndarray:
+def open_audio(path: Path) -> np.ndarray:
     """Samples stay on disk until they are used, so long files need little memory."""
-    return np.memmap(pcm, dtype=np.int16, mode="r")
+    return np.memmap(path, dtype=np.int16, mode="r", offset=WAV_HEADER)
+
+
+def make_peaks(path: Path, target: Path) -> None:
+    """The outline for the waveform: the loudest moment in every hundredth of a second,
+    one byte each. Made once, however often the page zooms."""
+    audio, step = open_audio(path), SAMPLE_RATE // PEAKS_PER_SECOND
+    with open(target, "wb") as out:
+        for start in range(0, len(audio), step * 6000):
+            block = np.abs(np.asarray(audio[start:start + step * 6000], dtype=np.int32))
+            block = np.pad(block, (0, -len(block) % step)).reshape(-1, step)
+            out.write((block.max(axis=1) >> 7).clip(0, 255).astype(np.uint8).tobytes())
 
 
 def to_float(samples) -> np.ndarray:

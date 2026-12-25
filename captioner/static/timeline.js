@@ -1,0 +1,165 @@
+"use strict";
+/* The one timeline. The <audio> element's own clock is the only source of the position:
+   the waveform, the clock, and the word and caption highlights all read it. */
+const Timeline = (() => {
+  const $ = id => document.getElementById(id);
+  const audio = $("player");
+  const MAX_ZOOM = 400; // pixels per second
+  let wave = null, openId = null, duration = 0;
+  let words = [], lines = [], timed = [];
+  let selected = null, litWord = null, litLine = null, stopAt = null, mark = null, frame = 0;
+  let scrolledAt = 0;
+
+  const full = s => {
+    const ms = Math.round(s * 1000), h = Math.floor(ms / 3600000), two = n => String(n).padStart(2, "0");
+    return `${h ? h + ":" + two(Math.floor(ms / 60000) % 60) : Math.floor(ms / 60000)}:${two(Math.floor(ms / 1000) % 60)}.${String(ms % 1000).padStart(3, "0")}`;
+  };
+  const colours = () => {
+    const css = getComputedStyle($("wave")), root = getComputedStyle(document.documentElement);
+    return { waveColor: css.getPropertyValue("--wave").trim(),
+      progressColor: root.getPropertyValue("--accent").trim(), cursorColor: root.getPropertyValue("--bad").trim() };
+  };
+
+  /* ---- opening a recording ---- */
+  async function open(job) {
+    if ((job?.id ?? null) === openId) return;
+    openId = job?.id ?? null;
+    audio.pause(); stopAt = null; words = lines = timed = []; litWord = litLine = selected = null;
+    wave?.destroy(); wave = mark = null;
+    $("stage").hidden = !job; $("picked").textContent = "";
+    if (!job) { audio.removeAttribute("src"); audio.load(); return; }
+    duration = job.duration;
+    const response = await fetch(`/api/files/${job.id}/peaks`);
+    if (!response.ok) throw new Error("The waveform could not be loaded. Reload the page to try again.");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (openId !== job.id) return;
+    let loudest = 1;
+    for (const b of bytes) if (b > loudest) loudest = b;
+    const peaks = Float32Array.from(bytes, b => b / loudest);
+    audio.src = `/api/files/${job.id}/audio`;
+    audio.playbackRate = Number($("speed").value);
+    wave = WaveSurfer.create({
+      container: $("wave"), media: audio, peaks: [peaks], duration, url: audio.src, height: 96,
+      barWidth: 2, barGap: 1, barRadius: 1, cursorWidth: 2, dragToSeek: true, autoCenter: false, ...colours(),
+    });
+    wave.on("interaction", () => { stopAt = null; tick(); });
+    wave.on("ready", () => { addMark(); setZoom(); tick(); });
+    wave.on("error", () => { $("picked").textContent = "The sound could not be played. Reload the page to try again."; });
+    $("wave").setAttribute("aria-valuemax", Math.round(duration));
+    tick();
+  }
+
+  /* ---- zoom: 0 shows the whole recording, 100 shows about two seconds ---- */
+  const fit = () => $("wave").clientWidth / duration;
+  function setZoom() {
+    if (!wave?.getDecodedData()) return;
+    const low = fit(), high = Math.max(MAX_ZOOM, low * 4), value = Number($("zoom").value);
+    wave.zoom(value ? low * (high / low) ** (value / 100) : 0);
+    if (value) wave.setScrollTime(Math.max(0, audio.currentTime - $("wave").clientWidth / wave.options.minPxPerSec / 2));
+  }
+  let zoomFrame = 0;
+  $("zoom").oninput = () => { cancelAnimationFrame(zoomFrame); zoomFrame = requestAnimationFrame(setZoom); };
+  const step = by => { $("zoom").value = Number($("zoom").value) + by; setZoom(); };
+  $("zoomIn").onclick = () => step(10);
+  $("zoomOut").onclick = () => step(-10);
+
+  /* ---- the selected word, drawn on the waveform ---- */
+  function addMark() {
+    mark = document.createElement("div");
+    Object.assign(mark.style, { position: "absolute", top: 0, bottom: 0, zIndex: 3, pointerEvents: "none",
+      minWidth: "3px", boxSizing: "border-box", background: "rgba(240,150,30,.35)", border: "solid #d98200", borderWidth: "0 1px" });
+    wave.getWrapper().append(mark); drawMark();
+  }
+  function drawMark() {
+    if (!mark) return;
+    mark.style.display = selected ? "" : "none";
+    if (selected) { mark.style.left = selected.start / duration * 100 + "%"; mark.style.width = (selected.end - selected.start) / duration * 100 + "%"; }
+  }
+  function select(item) {
+    selected?.b.classList.remove("selected"); selected?.b.removeAttribute("aria-current");
+    selected = item;
+    drawMark();
+    $("picked").replaceChildren();
+    if (!item) return;
+    item.b.classList.add("selected"); item.b.setAttribute("aria-current", "true");
+    const name = document.createElement("strong"); name.textContent = item.text;
+    $("picked").append(name, item.timed
+      ? `  starts ${full(item.start)}, ends ${full(item.end)}${item.doubtful ? " (this timing may be wrong)" : ""}`
+      : `  has no timing of its own. Its sentence runs from ${full(item.start)} to ${full(item.end)}`);
+  }
+
+  /* ---- playing ---- */
+  const start = () => audio.play().catch(() => {});
+  function playFrom(time) { stopAt = null; audio.currentTime = time; tick(); start(); }
+  function playOnly(item) {
+    audio.currentTime = Math.max(0, item.start - .15);
+    stopAt = Math.max(item.end, item.start + .4) + .15;
+    tick(); start();
+  }
+  function toggle() { stopAt = null; if (audio.paused) start(); else audio.pause(); }
+  $("play").onclick = toggle;
+  $("stop").onclick = () => { stopAt = null; audio.pause(); audio.currentTime = 0; tick(); wave?.setScrollTime(0); };
+  $("speed").onchange = () => { audio.playbackRate = Number($("speed").value); };
+
+  /* ---- following the sound ---- */
+  function at(list, time) { // last item that starts at or before this time
+    let low = 0, high = list.length;
+    while (low < high) { const mid = (low + high) >> 1; if (list[mid].start <= time) low = mid + 1; else high = mid; }
+    const item = list[low - 1];
+    return item && time < (item.until ?? item.end) ? item : null;
+  }
+  function tick() {
+    // A seek lands on whole samples, so allow for a start that is a hair later.
+    const now = audio.currentTime, time = now + .002;
+    if (stopAt !== null && now >= stopAt) { stopAt = null; audio.pause(); }
+    const position = `${full(now).slice(0, -2)} / ${full(duration).slice(0, -2)}`;
+    if ($("clock").textContent !== position) {
+      $("clock").textContent = position;
+      $("wave").setAttribute("aria-valuenow", Math.round(now)); $("wave").setAttribute("aria-valuetext", position);
+    }
+    const word = at(timed, time), line = at(lines, time);
+    if (word !== litWord) { litWord?.b.classList.remove("playing"); word?.b.classList.add("playing"); litWord = word; }
+    if (line !== litLine) {
+      litLine?.b.classList.remove("now"); line?.b.classList.add("now"); litLine = line;
+      if (line && !audio.paused && $("follow").checked && performance.now() - scrolledAt > 3000) reveal(line.b);
+    }
+  }
+  function reveal(li) {
+    const box = li.getBoundingClientRect(), top = $("stage").getBoundingClientRect().bottom;
+    if (box.top < top || box.bottom > innerHeight - 20) scrollTo({ top: scrollY + box.top - top - 90, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
+  // Let the reader look around without being pulled back at once.
+  for (const type of ["wheel", "touchmove"]) addEventListener(type, () => { scrolledAt = performance.now(); }, { passive: true });
+  function loop() { tick(); frame = requestAnimationFrame(loop); }
+  audio.addEventListener("play", () => { cancelAnimationFrame(frame); loop(); $("play").textContent = "Pause"; });
+  audio.addEventListener("pause", () => { cancelAnimationFrame(frame); tick(); $("play").textContent = "Play"; });
+  audio.addEventListener("seeked", tick);
+  audio.addEventListener("timeupdate", tick); // keeps going when the tab is in the background
+
+  /* ---- keyboard ---- */
+  const typing = e => e.target.closest("input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select, summary, a");
+  const mine = e => e.code === "Space" && openId && !typing(e) && !(e.target.closest("button") && !e.target.closest(".word, .time, #play"));
+  addEventListener("keydown", e => {
+    if (mine(e)) { e.preventDefault(); if (!e.repeat) toggle(); }
+    else if (e.target === $("wave") && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault(); stopAt = null;
+      audio.currentTime = Math.min(duration, Math.max(0, audio.currentTime + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1)));
+    }
+  });
+  addEventListener("keyup", e => { if (mine(e)) e.preventDefault(); }); // or a focused word would be clicked
+
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => wave?.setOptions(colours()));
+
+  return {
+    open, select, playFrom, playOnly,
+    get selected() { return selected; },
+    show(newWords, newLines) {
+      select(null); litWord = litLine = null;
+      words = newWords; lines = [...newLines].sort((a, b) => a.start - b.start);
+      timed = words.filter(w => w.timed).sort((a, b) => a.start - b.start);
+      // Very short words stay lit long enough to be seen, but never into the next word.
+      timed.forEach((w, i) => { w.until = Math.max(w.end, Math.min(w.start + .12, timed[i + 1]?.start ?? duration)); });
+      tick();
+    },
+  };
+})();

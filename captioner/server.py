@@ -141,10 +141,17 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
 
     @app.get("/api/files/{job_id}/audio")
     def audio(request: Request, job=Depends(find)):
-        path = request.app.state.jobs.folder(job["id"]) / "preview.mp3"
-        if not path.exists():
+        path = request.app.state.jobs.folder(job["id"]) / "audio.wav"
+        if job["duration"] is None or not path.exists():
             raise HTTPException(404, "No audio yet.")
-        return FileResponse(path, media_type="audio/mpeg")
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.get("/api/files/{job_id}/peaks")
+    def peaks(request: Request, job=Depends(find)):
+        path = request.app.state.jobs.folder(job["id"]) / "peaks.bin"
+        if job["duration"] is None or not path.exists():
+            raise HTTPException(404, "No audio yet.")
+        return FileResponse(path, media_type="application/octet-stream")
 
     def load(request, job):
         transcript = request.app.state.jobs.transcript(job)
