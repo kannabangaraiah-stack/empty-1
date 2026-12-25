@@ -83,5 +83,7 @@ HINDI = _pairs("""
 नौ nau दस das सौ sau हजार hazaar हज़ार hazaar लाख lakh करोड़ crore रुपये rupaye रुपए rupaye
 जरूर zaroor ज़रूर zaroor जरूरी zaroori ज़रूरी zaroori शुरू shuru दुनिया duniya देश desh
 भारत Bharat हिंदी Hindi हिन्दी Hindi मुंबई Mumbai दिल्ली Delhi बेंगलुरु Bengaluru
+आपने aapne सवाल sawal जवाब jawab आसान aasaan जानवर jaanwar स्वास्थ्य swasthya समस्या samasya
+महत्वपूर्ण mahatvapurn कीजिए kijiye बोलिए boliye सत्य satya मित्र mitra राज्य rajya
 हैदराबाद Hyderabad चेन्नई Chennai कोलकाता Kolkata पुणे Pune
 """)

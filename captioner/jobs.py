@@ -22,16 +22,26 @@ import time
 import uuid
 
 from . import align, cuts, edit, engines, media, models, transcribe
-from .config import DATA_DIR
+from .config import DATA_DIR, SAMPLE_RATE
 
+REPLACED = "This replaced the earlier text. Press Undo to bring it back."
 BUSY = ("importing", "queued", "downloading", "loading", "transcribing", "matching")
 log = logging.getLogger("captioner")
 
 
 def _write_json(path, value):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)  # never leaves a half-written file
+    temporary = path.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        for wait in (.05, .1, .2, .4, .8, None):
+            try:
+                return temporary.replace(path)  # never leaves a half-written file
+            except PermissionError:  # Windows: a virus scanner can hold a file for a moment
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class Jobs:
@@ -52,11 +62,18 @@ class Jobs:
         return DATA_DIR / job_id
 
     def _restore(self):
+        for left in [*DATA_DIR.glob("*.tmp"), *DATA_DIR.glob("*/*.tmp")]:
+            left.unlink(missing_ok=True)  # the app was stopped while writing these
         for path in DATA_DIR.glob("*/job.json"):
+            if (path.parent / "deleted").exists():
+                shutil.rmtree(path.parent, ignore_errors=True)
+                continue
             try:
                 job = json.loads(path.read_text(encoding="utf-8"))
-            except ValueError:
-                continue
+                job["id"], job["status"], job["duration"], job["created"], job["name"], job["size"]
+            except (ValueError, KeyError, TypeError):
+                job = self._recovered(path.parent)
+            job.pop("script_text", None)  # a new start must not match an old text
             if job["status"] == "importing":
                 job.update(status="error", error="The app closed while reading this file. "
                                                  "Please import it again.")
@@ -69,10 +86,30 @@ class Jobs:
                 (path.parent / "preview.mp3").unlink(missing_ok=True)
             self.items[job["id"]] = job
 
+    @staticmethod
+    def _recovered(folder):
+        """The details of a file, made again from what is in its folder."""
+        source = next(folder.glob("source*"), None)
+        try:
+            duration = len(media.open_audio(folder / "audio.wav")) / SAMPLE_RATE
+        except (OSError, ValueError):
+            duration = None
+        done = (folder / "transcript.json").exists()
+        return {"id": folder.name, "name": "Recovered file" + (source.suffix if source else ""),
+                "status": "error" if duration is None else "done" if done else "ready",
+                "size": source.stat().st_size if source else 0, "duration": duration, "progress": 0,
+                "error": "This file is damaged. Please import it again." if duration is None else None,
+                "warnings": ["The details of this file were damaged, so its name is gone. "
+                             "The recording and your work were kept."],
+                "created": folder.stat().st_mtime, "settings": None,
+                "source": source.name if source else "source",
+                **{f"has_{name}": (folder / f"{name}.json").exists()
+                   for name in ("script", "english", "edits")}}
+
     def update(self, job, **changes):
         with self._lock:
             job.update(changes)
-            if self.folder(job["id"]).exists():
+            if self.items.get(job["id"]) is job and self.folder(job["id"]).exists():
                 _write_json(self.folder(job["id"]) / "job.json", job)
 
     def read(self, job, name):
@@ -87,14 +124,29 @@ class Jobs:
         with self._lock:
             if self._open and self._open[0] == job["id"]:
                 return self._open[1]
-            doc = self.read(job, "edits")
-            for name in ("script", "transcript"):  # the user's own text when there is one
+            doc = None
+            for name in ("edits", "script", "transcript"):  # the newest version of the text first
                 path = self.folder(job["id"]) / f"{name}.json"
-                if doc is None and path.exists():
-                    doc = edit.from_transcript(self.read(job, name), str(path.stat().st_mtime_ns))
+                if doc is not None or not path.exists():
+                    continue
+                try:
+                    doc = self.read(job, name)
+                    if name != "edits":
+                        doc = edit.from_transcript(doc, str(path.stat().st_mtime_ns))
+                    doc["version"], doc["words"], doc["groups"], doc["undo"], doc["redo"]
+                except (ValueError, KeyError, TypeError):
+                    log.exception("damaged file")
+                    doc = None
+                    path.replace(path.with_name(f"{name}-damaged-{int(time.time())}.json"))
+                    self.update(job, warnings=[
+                        "Your saved edits were damaged, so the text before them is shown."
+                        if name == "edits" else "A saved text was damaged and could not be opened."])
             if doc:
                 doc["clips"] = doc.get("clips") or cuts.whole(job["duration"])
                 self._open = (job["id"], doc)
+                audio = self._audio(job, doc["clips"])
+                if job.get("audio") != audio:  # the app stopped between two saves
+                    self.update(job, audio=audio)
             return doc
 
     def change(self, job, version, op, options):
@@ -107,30 +159,36 @@ class Jobs:
                 return doc, None
             new = edit.apply(doc, op, options, job["duration"])
             if new is not doc:
-                if new["clips"] != doc["clips"]:
-                    self._make_sound(job, new["clips"])
-                self._save_project(job, new)
+                audio = self._audio(job, new["clips"])
+                try:
+                    if audio and new["clips"] != doc["clips"]:
+                        self._render(job, audio["v"], new["clips"])
+                    self._save_project(job, new)
+                except OSError:
+                    log.exception("saving failed")
+                    raise edit.EditError("This change could not be saved, so nothing was changed. "
+                                         "Your disk may be full.")
+                if job.get("audio") != audio:  # last: it can always be worked out from the project
+                    self.update(job, audio=audio)
+                if new is not doc and REPLACED in job["warnings"]:  # Undo now means something else
+                    self.update(job, warnings=[w for w in job["warnings"] if w != REPLACED])
             return doc, new
 
     # ---- edited sound
-    def _make_sound(self, job, clips):
-        """Sets job["audio"], which is None as long as nothing is cut."""
+    @staticmethod
+    def _audio(job, clips):
+        """What job["audio"] should be: None as long as nothing is cut."""
         if clips == cuts.whole(job["duration"]):
-            return self.update(job, audio=None)
-        audio = {"v": hashlib.sha1(json.dumps(clips).encode()).hexdigest()[:12],
+            return None
+        return {"v": hashlib.sha1(json.dumps(clips).encode()).hexdigest()[:12],
                  "length": cuts.length(clips), "clips": cuts.seconds(clips)}
-        try:
-            self._render(job, audio["v"], clips)
-        except OSError:
-            raise edit.EditError("The edited audio could not be saved, so nothing was changed. "
-                                 "Your disk may be full.")
-        self.update(job, audio=audio)
 
     def _render(self, job, version, clips):
         folder = self.folder(job["id"])
         path = folder / f"edited-{version}.wav"
         if not path.exists():
             media.render(folder / "audio.wav", clips, path)
+        if not path.with_suffix(".bin").exists():
             media.make_peaks(path, path.with_suffix(".bin"))
         for old in sorted(folder.glob("edited-*.wav"), key=lambda p: p.stat().st_mtime)[:-2]:
             if old != path:  # the last ones stay, for a quick undo
@@ -143,10 +201,11 @@ class Jobs:
 
     def sound(self, job, original=False):
         """The file to play: the edited sound when there are cuts."""
-        if original or not job.get("audio"):
-            return self.folder(job["id"]) / "audio.wav"
         with self._lock:
-            return self._render(job, job["audio"]["v"], self.project(job)["clips"])
+            project = self.project(job) if job.get("has_edits") and not original else None
+            if not project or not job.get("audio"):
+                return self.folder(job["id"]) / "audio.wav"
+            return self._render(job, job["audio"]["v"], project["clips"])
 
     def _save_project(self, job, doc):
         _write_json(self.folder(job["id"]) / "edits.json", doc)
@@ -154,25 +213,27 @@ class Jobs:
         if not job.get("has_edits"):
             self.update(job, has_edits=True)
 
-    def _new_text(self, job, name, label):
-        """The text changed as a whole. Returns a note if edits were replaced."""
+    def _new_text(self, job, old, name, label):
+        """The text changed as a whole. old: the project from before, which Undo brings back.
+        Returns a note about that."""
         with self._lock:
-            old = self.read(job, "edits")
             self._open = None
             if old is None:
                 return []
             text = self.read(job, name)
-            if old.get("clips") and name == "transcript":  # made from the whole recording
+            if name == "transcript":  # made from the whole recording
                 text = cuts.cut_transcript(text, old["clips"], cuts.whole(job["duration"])[0][1])
             self._save_project(job, edit.replace_all(old, text, label))
-            return ["Your earlier edits were replaced. Press Undo to bring them back."]
+            return [REPLACED]
 
     def drop_script(self, job):
         with self._lock:
             if job["status"] in BUSY:
                 return False
-            self.forget(job, "script", "english", "english_source")
-            self.update(job, warnings=self._new_text(job, "transcript", "Go back to the recognised text"))
+            old = self.project(job)
+            notes = self._new_text(job, old, "transcript", "Go back to the recognised text")
+            self.forget(job, "script")
+            self.update(job, warnings=notes)
             return True
 
     def save_english(self, job, items, source, clips):
@@ -218,6 +279,10 @@ class Jobs:
     def delete(self, job):
         self.cancel(job)
         self.items.pop(job["id"], None)
+        try:  # Windows keeps files that are still open; those go at the next start
+            (self.folder(job["id"]) / "deleted").touch()
+        except OSError:
+            pass
         shutil.rmtree(self.folder(job["id"]), ignore_errors=True)
 
     # ---- transcribing
@@ -225,33 +290,39 @@ class Jobs:
         with self._lock:
             if job["status"] in BUSY:
                 return False
-            self._cancel[job["id"]] = threading.Event()
+            self._cancel[job["id"]] = cancelled = threading.Event()
+            job.pop("script_text", None)
             self.update(job, status="queued", settings=settings, error=None, warnings=[],
                         progress=0)
-        self._queue.put(job)
+        self._queue.put((job, cancelled))
         return True
 
     def match_script(self, job, text):
         with self._lock:
             if job["status"] in BUSY:
                 return False
-            self._cancel[job["id"]] = threading.Event()
+            self._cancel[job["id"]] = cancelled = threading.Event()
             self.update(job, status="queued", error=None, progress=0, script_text=text)
-        self._queue.put(job)
+        self._queue.put((job, cancelled))
         return True
 
     def cancel(self, job):
-        event = self._cancel.get(job["id"])
-        if event:
-            event.set()
+        with self._lock:
+            event = self._cancel.get(job["id"])
+            if event:
+                event.set()
+                if job["status"] == "queued":  # nothing to wait for
+                    self._stopped(job)
 
     def _work(self):
         while True:
-            job = self._queue.get()
-            cancelled = self._cancel[job["id"]]
+            job, cancelled = self._queue.get()
+            with self._lock:
+                if cancelled.is_set():
+                    continue  # cancelled while waiting
+                self.update(job, status="loading")
             try:
-                if not cancelled.is_set():
-                    self._process(job, cancelled)
+                self._process(job, cancelled)
                 if cancelled.is_set():
                     self._stopped(job)
             except (models.DownloadError, align.ScriptError) as e:
@@ -282,13 +353,18 @@ class Jobs:
         if cancelled.is_set():
             return
         job.pop("script_text")
-        _write_json(self.folder(job["id"]) / "script.json", {**transcript, "segments": segments})
-        self.forget(job, "english", "english_source")  # its lines belonged to the old text
-        notes = self._new_text(job, "script", "Match your text to the audio") + notes
+        old = self.project(job)
+        self.write(job, "script", {**transcript, "segments": segments})
+        notes = self._new_text(job, old, "script", "Match your text to the audio") + notes
         self.update(job, status="done", progress=1, has_script=True, warnings=notes)
 
     def _process(self, job, cancelled):
-        model_id = job["settings"]["model"]
+        matching = "script_text" in job
+        model_id = job["settings"]["model"] if job["settings"] else None
+        if matching:  # with the model that made the text, never with a surprise download
+            made_by = self.read(job, "transcript").get("model")
+            if model_id is None or (made_by in models.BY_ID and models.is_downloaded(made_by)):
+                model_id = made_by
         if not models.is_downloaded(model_id):
             self.update(job, status="downloading")
             models.download(model_id, lambda p: job.update(progress=p), cancelled)
@@ -299,7 +375,6 @@ class Jobs:
             self._engine = self._engine_model = None  # free memory first
             self._engine = self._create_engine(model_id)
             self._engine_model = model_id
-        matching = "script_text" in job
         self.update(job, status="matching" if matching else "transcribing", progress=0,
                     started=time.time())
         if matching:
@@ -313,11 +388,12 @@ class Jobs:
             return
         if not segments:
             warnings.append("No speech was found in this file.")
-        _write_json(self.folder(job["id"]) / "transcript.json", {
+        old = self.project(job)
+        self.write(job, "transcript", {
             "engine": self._engine.name, "model": model_id,
             "language": job["settings"]["language"], "segments": segments, "pieces": pieces})
-        self.forget(job, "script", "english", "english_source")
-        warnings = self._new_text(job, "transcript", "Transcribe again") + warnings
+        warnings = self._new_text(job, old, "transcript", "Transcribe again") + warnings
+        self.forget(job, "script")
         self.update(job, status="done", progress=1,
                     seconds_taken=round(time.time() - job["started"], 1),
                     warnings=self._engine.notices + warnings)

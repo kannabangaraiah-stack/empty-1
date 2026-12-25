@@ -69,7 +69,7 @@ class FasterWhisperEngine(Engine):
     def transcribe(self, audio, language, prompt, vocabulary):
         model, lead = self.model, 0.0
         if self.specialist and language == "hi":
-            # As its author advises: a little silence first, and no example sentence.
+            # Its author advises a little silence first. It gets no example sentence.
             model, lead, prompt = self.specialist, 0.2, None
             audio = np.concatenate([np.zeros(int(lead * SAMPLE_RATE), np.float32), audio])
         segments, _ = model.transcribe(

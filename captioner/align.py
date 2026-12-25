@@ -15,7 +15,8 @@ from .transcribe import build_segment
 from .engines.base import RawSegment
 
 GOOD = 0.6           # words at least this similar in sound count as the same
-WEAK_MATCH = 0.5     # a piece where fewer words match keeps what was recognised
+WEAK_MATCH = 0.5     # a piece where fewer words match keeps what was recognised; a text
+                     # with fewer than this share of its words in good pieces is refused
 RUN = 3              # ignore shorter differences: they are usually recognition mistakes
 FAINT = 0.35         # an unmatched word this unlikely in the sound is marked for checking
 
@@ -149,7 +150,7 @@ def run(engine, audio, text, transcript, on_progress, cancelled):
     if not heard:
         raise ScriptError("No speech was recognised, so there is nothing to match the text to.")
     assigned, left_out = plan(words, heard, pieces)
-    if not any(items and fits(items) for items in assigned):
+    if sum(len(i) for i in assigned if i and fits(i)) < WEAK_MATCH * sum(map(len, assigned)):
         raise ScriptError(NO_MATCH)
     duration, segments, unmatched, added = len(audio) / SAMPLE_RATE, [], [], []
     for n, ((start, end, language), items) in enumerate(zip(pieces, assigned)):

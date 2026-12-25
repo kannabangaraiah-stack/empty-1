@@ -11,16 +11,16 @@ import psutil
 from .config import MODELS_DIR, ROOT
 
 GB = 1024 ** 3
-# Best first. size = download in bytes; ram = total computer memory advised, in GB.
+# Best first. ram = total computer memory advised, in GB.
 CATALOG = [
-    {"id": "hinglish", "label": "Hinglish specialist", "size": 3_730_000_000, "ram": 7,
+    {"id": "hinglish", "label": "Hinglish specialist", "ram": 7,
      "needs": ["duolect-hinglish-turbo", "large-v3-turbo", "small"],
      "note": "Best for mixed Hindi and English. About twice as slow as Accurate."},
-    {"id": "large-v3", "label": "Largest", "size": 3_090_000_000, "ram": 12,
+    {"id": "large-v3", "label": "Largest", "ram": 12,
      "note": "Worth trying on difficult recordings. Slowest without a graphics card."},
-    {"id": "large-v3-turbo", "label": "Accurate", "size": 1_620_000_000, "ram": 7,
-     "note": "Good for English, Hindi and Hinglish."},
-    {"id": "small", "label": "Light", "size": 486_000_000, "ram": 0,
+    {"id": "large-v3-turbo", "label": "Accurate", "ram": 7,
+     "note": "Good for English. Makes more mistakes in Hindi and Hinglish."},
+    {"id": "small", "label": "Light", "ram": 0,
      "note": "For older computers. Expect many Hindi and Hinglish mistakes."},
 ]
 BY_ID = {m["id"]: m for m in CATALOG}
@@ -70,7 +70,8 @@ def recommended() -> str:
 def describe() -> dict:
     best = recommended()
     return {
-        "models": [{**m, "downloaded": is_downloaded(m["id"]),
+        "models": [{**m, "size": sum(FILES[p][1] for p in parts(m["id"])),
+                    "downloaded": is_downloaded(m["id"]),
                     "recommended": m["id"] == best,
                     "fits": memory_gb() >= m["ram"]} for m in CATALOG],
         "computer": {"memory_gb": round(memory_gb(), 1), "cores": os.cpu_count(),

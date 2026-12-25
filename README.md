@@ -5,12 +5,14 @@ It runs on your own computer (Windows, Mac or Linux). Your recordings are never 
 
 ## Start it
 
-1. Install **Python 3.10 to 3.13** from [python.org](https://www.python.org/downloads/).
+1. Install **[Python 3.13.17](https://www.python.org/downloads/release/python-31317/)**. The newest
+   Python, 3.15, does not work with this app yet. Versions 3.10 to 3.14 do.
    On Windows, tick **Add python.exe to PATH** during installation.
 2. Download this project and unzip it.
 3. Open the folder and start the app:
    - **Windows:** double-click `start-windows.bat`
-   - **Mac:** right-click `start-mac-linux.command`, then choose **Open**
+   - **Mac:** double-click `start-mac-linux.command` and close the warning. Then open
+     **System Settings > Privacy & Security** and press **Open Anyway**. Needed only once
    - **Linux:** run `python3 start.py`
 4. Your browser opens the app. Keep the black window open while you use it.
 
@@ -46,7 +48,7 @@ app suggests changes where it may have misheard one. It never changes a word by 
 - press **Copy a message for ChatGPT**, and paste the reply back.
 
 Both keep the original times. Only caption text is sent, never audio. On Gemini's free plan,
-Google may use that text to improve its products.
+Google may use that text to improve its products, and people may read it.
 
 ## Speech models
 
@@ -57,7 +59,8 @@ Google may use that text to improve its products.
 | Largest (`large-v3`) | 3.2 GB | 12 GB | Difficult recordings, with an NVIDIA card |
 | Light (`small`) | 0.6 GB | Any | Older computers. Weak for Hindi |
 
-After the download, transcription works offline.
+After the download, transcription works offline. An NVIDIA card also needs NVIDIA's CUDA 12
+libraries (cuBLAS and cuDNN 9); without them the app says so and uses the processor.
 
 ## What to expect
 

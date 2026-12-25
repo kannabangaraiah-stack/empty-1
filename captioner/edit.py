@@ -73,10 +73,7 @@ def _decorate(word, mode, english):
 
 def _inside(shown_captions, clips):
     """No caption may last longer than the sound."""
-    if clips and shown_captions:
-        last = shown_captions[-1]
-        last["end"] = min(last["end"], max(cuts.length(clips), last["start"]))
-    return shown_captions
+    return captions.fit(shown_captions, cuts.length(clips)) if clips else shown_captions
 
 
 def basis(options):
@@ -142,8 +139,19 @@ def commit(doc, label, ripple=None, **changes):
             "ripple": moved, "words": difference(old_words, new["words"]),
             "groups": difference(old_groups, new["groups"]),
             "meta": [[d["manual"], d["basis"], d["clips"]] for d in (doc, new)]}
-    new.update(version=str(time.time_ns()), redo=[], undo=[*doc["undo"], step][-HISTORY:])
+    undo = [*doc["undo"], step]
+    # Too old to undo, but every change to the sound stays in the list.
+    new["older"] = doc.get("older", []) + [_entry(s) for s in undo[:-HISTORY] if s.get("audio")]
+    new.update(version=str(time.time_ns()), redo=[], undo=undo[-HISTORY:])
     return new
+
+
+def _entry(step):
+    return {"label": step["label"], "when": step.get("when"), "audio": step.get("audio", False)}
+
+
+def history(doc):
+    return doc.get("older", []) + [_entry(s) for s in doc["undo"]]
 
 
 def travel(doc, back):

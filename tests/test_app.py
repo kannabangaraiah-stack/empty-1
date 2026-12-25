@@ -204,7 +204,7 @@ def test_english_by_paste(client, tmp_path):
     assert srt.text == "1\n00:00:00,100 --> 00:00:01,000\nStocks today\n\n"
     assert ".english.srt" in srt.headers["content-disposition"]
     client.post(url + "/script", json={"text": "आज stock"})
-    assert not wait(client, job, "done")["has_english"]  # belonged to the old text
+    assert wait(client, job, "done")["has_english"]  # kept, and marked when the words differ
 
 
 def test_gemini(client, tmp_path, monkeypatch):

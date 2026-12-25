@@ -54,7 +54,7 @@ def read_reply(text, count):
     return [found[i] for i in range(1, count + 1)]
 
 
-# ---- the key stays in data/, readable only by this user, and is never sent to the page
+# ---- the key stays in data/, and is never sent to the page
 def _key_file():
     return DATA_DIR / "gemini-key.txt"
 
@@ -118,7 +118,7 @@ def _gemini_part(part, key):
 def to_captions(items, rules):
     """items: [start, end, text]. Long lines are split inside their own time.
     Word times here only decide where to split: they are estimates, not shown as real."""
-    from .captions import group, visible_length
+    from .captions import _tidy_times, group, visible_length
     out = []
     for start, end, text in items:
         sizes = [visible_length(w) + 1 for w in text.split()]
@@ -128,4 +128,4 @@ def to_captions(items, rules):
             words.append({"display": word, "start": at, "end": until})
             at = until
         out += group([{"words": words, "start": start, "end": end}], rules)
-    return [{**c, "words": []} for c in out]
+    return [{**c, "words": []} for c in _tidy_times(out)]  # also between two lines

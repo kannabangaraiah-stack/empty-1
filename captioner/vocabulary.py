@@ -1,13 +1,14 @@
 """Your own list of names and spellings. It guides the speech model and SUGGESTS changes;
 it never changes a word by itself."""
 import json
+import threading
 from functools import lru_cache
 
 from . import script
 from .align import similar, sound
 from .config import DATA_DIR
 
-KINDS = ("name", "place", "brand", "misheard", "spelling")
+LOCK = threading.Lock()
 HINT_LETTERS = 600  # the speech model reads only a short hint
 CLOSE = 0.82  # longer words may differ by a vowel, as in "zirodha" for "Zerodha"
 

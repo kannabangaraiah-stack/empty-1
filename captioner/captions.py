@@ -143,6 +143,18 @@ def _tidy_times(captions, shortest=0.7):
     return captions
 
 
+def fit(captions, length, least=0.1):
+    """Nothing lasts longer than the sound, and the last captions still get a moment."""
+    limit = length
+    for c in reversed(captions):
+        if c["end"] <= limit and c["end"] - c["start"] >= least:
+            break
+        c["end"] = min(c["end"], limit)
+        c["start"] = max(0, min(c["start"], c["end"] - least))
+        limit = c["start"]
+    return captions
+
+
 def timestamp(seconds):
     ms = max(0, round(seconds * 1000))
     return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"

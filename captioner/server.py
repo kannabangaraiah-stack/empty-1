@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import captions, cuts, edit, models, translate, vocabulary
+from .config import DATA_DIR
 from .jobs import Jobs
 
 STATIC = Path(__file__).parent / "static"
@@ -97,6 +98,11 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         if not job:
             raise HTTPException(404, "That file is no longer in the app.")
         return job
+
+    @app.get("/api/app")
+    def which_app():
+        """Lets a second start find the copy that is already running on the same files."""
+        return {"data": str(DATA_DIR.resolve())}
 
     @app.get("/api/models")
     def list_models():
@@ -188,9 +194,9 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         return last_view[key]
 
     def state(job, project):
-        return {"audio": job.get("audio"),
-                "history": [{"label": s["label"], "when": s.get("when"), "audio": s.get("audio", False)}
-                            for s in project["undo"]], "version": project["version"], "manual": project["manual"],
+        return {"audio": job.get("audio"), "warnings": job["warnings"],
+                "history": edit.history(project),
+                "version": project["version"], "manual": project["manual"],
                 "undo": project["undo"][-1]["label"] if project["undo"] else None,
                 "redo": project["redo"][-1]["label"] if project["redo"] else None}
 
@@ -201,9 +207,8 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
         english = request.app.state.jobs.read(job, "english")
         if not english:
             raise HTTPException(409, "There are no English captions yet.")
-        project = load(request, job)
         items = cuts.follow(english["items"], english.get("clips") or project["clips"], project["clips"])
-        return translate.to_captions(items, options[0])
+        return captions.fit(translate.to_captions(items, options[0]), cuts.length(project["clips"]))
 
     def to_translate(request, job):
         """Longer lines than on screen, so that whole thoughts are translated. Always grouped
@@ -271,6 +276,19 @@ def create_app(jobs: Jobs | None = None) -> FastAPI:
             if text:
                 clean[text] = {"kind": e.kind, "text": text, "heard": heard}
         vocabulary.save(list(clean.values()))
+        return get_vocabulary()
+
+    @app.post("/api/vocabulary")
+    def add_word(entry: Entry):
+        """One at a time, so that a second window never puts back an old list."""
+        with vocabulary.LOCK:
+            others = [e for e in vocabulary.load() if e["text"] != entry.text]
+            return set_vocabulary([*map(Entry.model_validate, others), entry])
+
+    @app.post("/api/vocabulary/remove")
+    def remove_word(body: TextRequest):
+        with vocabulary.LOCK:
+            vocabulary.save([e for e in vocabulary.load() if e["text"] != body.text])
         return get_vocabulary()
 
     @app.get("/api/files/{job_id}/translation-message")
